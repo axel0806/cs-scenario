@@ -21,7 +21,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private bool _restoreBuddha;
 
     public override string ModuleName => "CsScenario";
-    public override string ModuleVersion => "0.1.0";
+    public override string ModuleVersion => "0.1.1";
     public override string ModuleAuthor => "CsScenario contributors";
     public override string ModuleDescription => "Author and run single-player, map-specific bot encounters in practice.";
 
@@ -141,7 +141,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
                 KeepAtStart(preparingPawn, attempt.Definition.PlayerStart);
             }
 
-            if (_bots.TickSpawn(owner, Server.CurrentTime)) Arm(attempt, owner);
+            if (_bots.TickSpawn(owner, attempt.Tracks, Server.CurrentTime)) Arm(attempt, owner);
             return;
         }
 

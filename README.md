@@ -25,7 +25,7 @@ Use the prefix `css_scenario` in the console or `.scenario` in chat before each 
 | `player` | Replace the draft's trainee start with your current origin and facing. |
 | `weapon <weapon_name\|keep>` | Select the trainee weapon, e.g. `weapon_m4a1`. The default `keep` uses the available loadout. |
 | `limit <seconds>` | Set the live attempt limit from 1 to 300 seconds. Defaults to 30. |
-| `bot <id> <passive\|defender\|replay> <stand\|crouch> <target\|support> <weapon_name\|none> [recording]` | Add or replace a bot. Passive bots and defenders use your current position and facing. Replay bots use the named recording's start. |
+| `bot <id> <passive\|defender\|replay> <stand\|crouch> <target\|support> <weapon_name\|none> [recording]` | Add or replace a bot. Passive bots and defenders use your current position and facing. Replay bots use the recording's start. Armed replay bots carry its knife and grenade types alongside the configured weapon. |
 | `remove <bot-id>` | Remove the named bot from the draft. |
 | `save` | Validate the draft and persist it for this map. Include at least one target. |
 | `list` | List this map's saved scenarios. |
@@ -45,7 +45,7 @@ Use the prefix `css_scenario` in the console or `.scenario` in chat before each 
 - **Passive target.** For crosshair placement, use `css_scenario bot wide passive stand target none`. It holds the authored pose. The run ends when you kill every bot marked `target`.
 - **Stationary defender.** For a contested peek, use `defender` with a firearm. Its scripted aim and fire use line of sight to the trainee and real weapon shots while its position stays fixed.
 - **Static boost.** At the base position enter `css_scenario bot base passive crouch support none`. Move to the legal position for the upper bot's feet and enter `css_scenario bot top defender stand target weapon_m4a1`. Use a practice partner or the map geometry to reach the intended height. A standing base needs a correspondingly higher upper position. Support bots do not count toward the objective.
-- **Recorded peek.** Equip an AK-47 at the opponent's intended start, enter `css_scenario record swing`, strafe into view, then enter `css_scenario recordstop`. Add the bot to your draft with `css_scenario bot swinger replay stand target weapon_ak47 swing` and save. Playback starts from the recording's captured position and follows recorded inputs, including view and attack. Match the authored weapon to the recording for shots to replay properly. Once the recording ends, the bot holds its final pose. A moving replay with independent live aim is a future investigation.
+- **Recorded peek with a grenade.** Carry an AK-47 and a grenade, draw your knife, and enter `css_scenario record swing` at the opponent's start. Run with the knife, throw the grenade, switch to the AK-47, and enter `css_scenario recordstop`. Add the bot to your draft with `css_scenario bot swinger replay stand target weapon_ak47 swing` and save. The bot starts at the captured position and follows the recorded inputs, including weapon switches and attacks. Use the same firearm in the bot command as in the recording. The server's grenade carry limits and ammo settings apply. Use `none` for an unarmed replay. Once the recording ends, the bot holds its final pose. A moving replay with independent live aim is a future investigation.
 
 If you already record with BotReplay, run `.botrec` and `.botstop` as usual, then use `.scenario import swing` while still on the same map. Assign `swing` to a replay bot using the command above. You can still run `.botplay` on the original take. For scenario playback, author the bot with the weapon it needs. BotReplay's own `.botplay` continues to supply grenades for its normal grenade practice workflow.
 
@@ -61,7 +61,7 @@ dotnet build src/CsScenario/CsScenario.csproj -c Release -o ./dist
 
 For an explicitly designated staging server, install `CsScenario.dll` and its generated `CsScenario.deps.json` in `game/csgo/addons/counterstrikesharp/plugins/CsScenario/` inside the game volume. Load the plugin with `css_plugins load CsScenario` at the server console. If already loaded, use `css_plugins reload CsScenario`. The existing BotReplay installation provides the shared native module. Verify the managed plugin appears in `css_plugins list`, then perform the [in-game acceptance checklist](STAGING.md).
 
-To stage `import`, also build and install BotReplay 1.5.0 from the updated BotReplay source in the reference server workspace. Its existing server-managed release fallback is older. For a staging server using a locally built release, install it with managed overlays disabled so later restarts retain that release.
+To stage `import`, install [BotReplay 1.5.0](https://github.com/axel0806/botreplay/releases/tag/v1.5.0) or a compatible later release with the scenario export API.
 
 ## Release conventions
 

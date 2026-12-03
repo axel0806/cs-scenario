@@ -15,6 +15,7 @@ internal sealed record ScenarioTrack(ReplayTick[] Ticks, SubtickMove[] Subticks,
     private const int SubticksPerTick = 36;
     private const int MaximumHistory = 16 * 1024 * 1024;
     private const int HeaderSize = 8 + 32 + 3 * sizeof(int);
+    private const uint WeaponSelectField = 1u << 6;
 
     internal ScenarioPoint Start
     {
@@ -24,6 +25,25 @@ internal sealed record ScenarioTrack(ReplayTick[] Ticks, SubtickMove[] Subticks,
             return new ScenarioPoint(pre.OriginX, pre.OriginY, pre.OriginZ, pre.Pitch, pre.Yaw, pre.Roll);
         }
     }
+
+    internal IEnumerable<string> RecordedEquipment(bool terrorist) => Ticks.Select(tick => tick.WeaponDefIndex)
+        .Concat(Commands.Where(command => (command.Fields & WeaponSelectField) != 0).Select(command => command.WeaponSelect))
+        .Concat(Ticks.Where(tick => tick.EventFlags != 0).Select(tick => tick.EventWeaponDefIndex))
+        .Select(definition => ReplayEquipmentName(definition, terrorist))
+        .OfType<string>()
+        .Distinct(StringComparer.Ordinal);
+
+    // BotController captures the shared knife ID and resolves either team's fire grenade.
+    internal static string? ReplayEquipmentName(int definition, bool terrorist) => definition switch
+    {
+        BotController.KnifeDef => terrorist ? "weapon_knife_t" : "weapon_knife",
+        43 => "weapon_flashbang",
+        44 => "weapon_hegrenade",
+        45 => "weapon_smokegrenade",
+        46 or 48 => terrorist ? "weapon_molotov" : "weapon_incgrenade",
+        47 => "weapon_decoy",
+        _ => null
+    };
 
     private static void VerifyCounts(int ticks, int subticks, int history)
     {
@@ -171,7 +191,7 @@ internal sealed record ScenarioTrack(ReplayTick[] Ticks, SubtickMove[] Subticks,
                 throw new InvalidDataException("Invalid subtick movement in recording.");
         foreach (ref readonly var c in Commands.AsSpan())
             if ((c.Fields & ~0x1ffu) != 0 || !Finite(c.ForwardMove, c.LeftMove, c.UpMove) || !Finite(c.Pitch, c.Yaw, c.Roll) ||
-                (c.Fields & 128) != 0 && c.LeftHandDesired > 1 || (c.Fields & 64) != 0 && (c.WeaponSelect is < -1 or > ushort.MaxValue))
+                (c.Fields & 128) != 0 && c.LeftHandDesired > 1 || (c.Fields & WeaponSelectField) != 0 && (c.WeaponSelect is < -1 or > ushort.MaxValue))
                 throw new InvalidDataException("Invalid user command in recording.");
         if (History.Length == 0) return;
         ReadOnlySpan<byte> history = History;

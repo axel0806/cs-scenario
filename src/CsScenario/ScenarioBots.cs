@@ -47,6 +47,14 @@ internal sealed class ScenarioBots
                 row.TryGetValue("controller", out var value) && value is CCSPlayerController tracked &&
                 tracked.IsValid && tracked.EntityHandle.Raw == Controller ? bot : null;
         }
+
+        public CCSPlayerController RequirePawn()
+        {
+            var bot = Resolve();
+            if (bot?.PlayerPawn.Value is not { IsValid: true, LifeState: 0 } pawn || pawn.EntityHandle.Raw != Pawn)
+                throw new InvalidOperationException($"Scenario bot '{Request.Spec.Id}' lost its staged pawn.");
+            return bot;
+        }
     }
 
     private readonly Dictionary<string, Actor> actors = new(StringComparer.Ordinal);
@@ -89,7 +97,7 @@ internal sealed class ScenarioBots
             throw new InvalidOperationException("The scenario owner, team, map or MatchZy practice state changed.");
     }
 
-    public bool TickSpawn(CCSPlayerController owner, float now)
+    public bool TickSpawn(CCSPlayerController owner, IReadOnlyDictionary<string, ScenarioTrack> tracks, float now)
     {
         CheckOwner(owner);
         if (now >= deadline) throw new InvalidOperationException("Timed out waiting for a MatchZy bot to spawn. Check bot slots and practice mode.");
@@ -109,23 +117,25 @@ internal sealed class ScenarioBots
             if (!staging.Request.TeamMatches(bot))
                 throw new InvalidOperationException("MatchZy could not allocate a bot on the opposing team.");
         }
-        if (staging != null)
+        if (staging is { } actor)
         {
-            var current = staging.Resolve() ?? throw new InvalidOperationException("A scenario bot disconnected while spawning.");
+            var current = actor.Resolve() ?? throw new InvalidOperationException("A scenario bot disconnected while spawning.");
             if (current.PlayerPawn.Value is { IsValid: true, LifeState: 0 } pawn)
             {
+                actor.Pawn = pawn.EntityHandle.Raw;
                 if (!BotController.SetReplayPawn(current.Slot, pawn.Handle))
                     throw new InvalidOperationException("BotController could not bind the scenario bot's pawn.");
-                Equip(current, staging.Request.Spec);
-                staging.Pawn = pawn.EntityHandle.Raw;
-                ApplyHold(staging, current, pawn);
+                var track = actor.Request.Spec.Replay is { } replay ? tracks[replay] : null;
+                Equip(actor, track);
+                current = actor.RequirePawn();
+                ApplyHold(actor, current, current.PlayerPawn.Value!);
                 staging = null;
                 nextRequest = now + .16f; // Let MatchZy's 0.1s collision timer finish before another claim replaces it.
                 deadline = now + SpawnTimeout;
             }
-            else if (!staging.RespawnRequested && now >= requestedAt + 1f)
+            else if (!actor.RespawnRequested && now >= requestedAt + 1f)
             {
-                staging.RespawnRequested = true;
+                actor.RespawnRequested = true;
                 current.Respawn();
             }
         }
@@ -136,21 +146,40 @@ internal sealed class ScenarioBots
     public CCSPlayerController? Find(string id) =>
         actors.TryGetValue(id, out var actor) && !actor.Eliminated ? actor.Resolve() : null;
 
-    private static void Equip(CCSPlayerController bot, ScenarioBot spec)
+    private static void Equip(Actor actor, ScenarioTrack? track)
     {
-        bot.RemoveWeapons();
+        var spec = actor.Request.Spec;
+        actor.RequirePawn().RemoveWeapons();
         if (spec.Weapon == "none") return;
-        var given = bot.GiveNamedItem(spec.Weapon);
-        var owned = bot.PlayerPawn.Value?.WeaponServices?.MyWeapons.FirstOrDefault(handle =>
-            handle.IsValid && handle.Value is { IsValid: true } item && item.Handle == given)?.Value;
-        if (owned == null) throw new InvalidOperationException($"Could not give {spec.Weapon} to '{spec.Id}'.");
-        var weapon = owned.As<CCSWeaponBase>();
+        var weapon = GiveWeapon(actor, spec.Weapon);
         if (spec.Behavior == BotBehavior.Defender && (weapon.Clip1 <= 0 ||
                 weapon.VData?.GearSlot is not (gear_slot_t.GEAR_SLOT_RIFLE or gear_slot_t.GEAR_SLOT_PISTOL)))
             throw new InvalidOperationException($"'{spec.Id}' requires a loaded firearm for defender behavior.");
-        var def = weapon.AttributeManager.Item.ItemDefinitionIndex;
+
+        int def = weapon.AttributeManager.Item.ItemDefinitionIndex;
+        // The Zeus shares the knife slot and keeps its own definition in BotController.
+        if (weapon.VData?.GearSlot == gear_slot_t.GEAR_SLOT_KNIFE && def != 31) def = BotController.KnifeDef;
+        if (track != null)
+        {
+            bool terrorist = actor.Team == (byte)CsTeam.Terrorist;
+            var configuredEquipment = ScenarioTrack.ReplayEquipmentName(def, terrorist);
+            foreach (var item in track.RecordedEquipment(terrorist))
+                if (item != configuredEquipment) GiveWeapon(actor, item);
+        }
+
+        var bot = actor.RequirePawn();
         if (BotController.BotActiveWeaponDef(bot.Slot) != def && !BotController.SwitchBotWeapon(bot.Slot, def))
             throw new InvalidOperationException($"Could not equip {spec.Weapon} on '{spec.Id}'.");
+    }
+
+    private static CCSWeaponBase GiveWeapon(Actor actor, string classname)
+    {
+        var given = actor.RequirePawn().GiveNamedItem(classname);
+        var bot = actor.RequirePawn();
+        var owned = bot.PlayerPawn.Value?.WeaponServices?.MyWeapons.FirstOrDefault(handle =>
+            handle.IsValid && handle.Value is { IsValid: true } item && item.Handle == given)?.Value;
+        return owned?.As<CCSWeaponBase>() ??
+            throw new InvalidOperationException($"Could not give {classname} to '{actor.Request.Spec.Id}'. Check inventory and grenade limits.");
     }
 
     private static void ApplyHold(Actor actor, CCSPlayerController bot, CCSPlayerPawn pawn)
