@@ -16,3 +16,5 @@ This directory is the project root. Keep source, build instructions and scenario
 Build against the project's .NET target and the CounterStrikeSharp version used by the target server. Read the actual command registration, storage model and native bindings before changing syntax, data formats or replay behavior. Keep the README examples in sync. Record compatibility assumptions when relying on MatchZy internals or BotController's ABI.
 
 Run available build and local logic checks from the project root. For engine behavior, use the [staging checklist](STAGING.md) on an explicitly designated server. Report the exact checks completed and any remaining live verification. Preserve operator-authored scenarios and recordings across updates.
+
+For GitHub releases, use the `game/csgo/` ZIP layout and publishing steps in the [README release conventions](README.md#release-conventions).

@@ -63,6 +63,25 @@ For an explicitly designated staging server, install `CsScenario.dll` and its ge
 
 To stage `import`, also build and install BotReplay 1.5.0 from the updated BotReplay source in the reference server workspace. Its existing server-managed release fallback is older. For a staging server using a locally built release, install it with managed overlays disabled so later restarts retain that release.
 
+## Release conventions
+
+Use the same installable ZIP layout as BotReplay and RoundSummary. [BotReplay v1.0.0](https://github.com/axel0806/botreplay/releases/tag/v1.0.0), [RoundSummary v1.0.0](https://github.com/axel0806/roundsummary/releases/tag/v1.0.0), [CS Scenario v0.1.0](https://github.com/axel0806/cs-scenario/releases/tag/v0.1.0).
+
+1. Match the Git tag `v<version>` to the plugin's `ModuleVersion` and title the GitHub release `CS Scenario v<version>`. Build the commit targeted by the tag in Release configuration using the command above.
+2. Attach one installable archive named `CsScenario-v<version>.zip`. Arrange the contents so operators can extract it directly into the server's `game/csgo/` directory.
+
+   ```text
+   addons/counterstrikesharp/plugins/CsScenario/CsScenario.dll
+   addons/counterstrikesharp/plugins/CsScenario/CsScenario.deps.json
+   CsScenario-LICENSE.txt
+   CsScenario-BotController-NOTICE.txt
+   ```
+
+   Copy the license from `LICENSE` and the notice from `src/CsScenario/vendor/LICENSE`. The server supplies the shared BotController native module.
+
+3. Keep the release notes brief. Summarize the changes, give the `game/csgo/` extraction path and `css_plugins load CsScenario` command, list the runtime requirements, and link to the README at the release tag.
+4. Verify that the published tag points to the built commit, then download the ZIP and check its contents against the build output.
+
 ## Data and updates
 
 Scenario definitions live under `game/csgo/addons/counterstrikesharp/configs/plugins/CsScenario/scenarios/<map>/<id>.json`. Map names containing paths use a hashed directory name. Named recordings live in the sibling `recordings/<map>/<name>.csrec` tree. Recording names follow the same rules as scenario IDs. Capture attempts to save automatically at two minutes, and each map can hold up to 128 named recordings. Saving over a recording name updates the route used by drills that reference it. Back up the entire `configs/plugins/CsScenario/` directory to keep scenarios and their referenced recordings together.
