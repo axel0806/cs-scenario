@@ -1,0 +1,249 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using BotControllerApi;
+using CounterStrikeSharp.API;
+using CounterStrikeSharp.API.Core;
+
+namespace CsScenario;
+
+internal static class BotControllerModule
+{
+    [ModuleInitializer]
+    internal static void RegisterResolver() =>
+        NativeLibrary.SetDllImportResolver(typeof(BotControllerModule).Assembly, (name, _, _) =>
+            name == "BotController"
+                ? Utilities.MetaFactory("BotController_ModuleHandle001") ??
+                    throw new DllNotFoundException("Metamod did not provide BotController v0.9.2. Check meta list and bc_status.")
+                : 0);
+}
+
+internal sealed class ScenarioRecordings(string directory)
+{
+    private sealed record Actor(int Slot, int UserId, uint Controller, uint Pawn, ulong SteamId, bool Bot)
+    {
+        internal static Actor From(CCSPlayerController player, bool bot)
+        {
+            if (!player.IsValid || player.IsBot != bot || player.IsHLTV || player.TeamNum is not (2 or 3) ||
+                player.UserId is not int userId || player.PlayerPawn.Value is not { IsValid: true, LifeState: 0 })
+                throw new InvalidOperationException(bot ? "Replay needs a living scenario bot." : "Join T or CT and stay alive to record.");
+            return new Actor(player.Slot, userId, player.EntityHandle.Raw, player.PlayerPawn.Raw, player.SteamID, bot);
+        }
+
+        internal bool Controls(CCSPlayerController player) =>
+            player.IsValid && player.Slot == Slot && player.UserId == UserId && player.EntityHandle.Raw == Controller &&
+            player.IsBot == Bot && player.SteamID == SteamId;
+
+        internal CCSPlayerController? Resolve()
+        {
+            var player = Utilities.GetPlayerFromSlot(Slot);
+            return player != null && Controls(player) && player.PlayerPawn.Raw == Pawn ? player : null;
+        }
+    }
+
+    private sealed class Capture(Actor owner, string map, string name, float deadline, ulong generation)
+    {
+        internal readonly Actor Owner = owner;
+        internal readonly string Map = map;
+        internal readonly string Name = name;
+        internal readonly float Deadline = deadline;
+        internal readonly ulong Generation = generation;
+        internal ScenarioTrack? PendingSave;
+    }
+
+    private sealed record Playback(Actor Bot, ulong Generation);
+
+    private Capture? _capture;
+    private readonly Dictionary<int, Playback> _playing = new();
+    public bool IsRecording => _capture != null;
+
+    public static bool NativeReady()
+    {
+        try { return BotController.RecordedTickCount(0) >= 0; }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+        catch (BadImageFormatException) { return false; }
+    }
+
+    private string PathFor(string map, string name) =>
+        Path.Combine(directory, ScenarioNames.MapDirectory(map), ScenarioNames.Id(name) + ".csrec");
+
+    public void Begin(CCSPlayerController player, string map, string name, ScenarioPoint start, float now)
+    {
+        if (_capture != null) throw new InvalidOperationException("A recording is in progress. Finish or cancel it first.");
+        if (!string.Equals(map, Server.MapName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The recording map changed.");
+        var owner = Actor.From(player, bot: false);
+        name = ScenarioNames.Id(name);
+        start.Validate();
+        // Native playback uses the first captured command as its exact origin and facing.
+        // A registered human slot may already belong to BotReplay or another input provider.
+        if (BotController.PawnGeneration(owner.Slot) != 0)
+            throw new InvalidOperationException("Your pawn already has a BotController session. Finish it before recording.");
+        if (!BotController.SetReplayPawn(owner.Slot, player.PlayerPawn.Value!.Handle))
+            throw new InvalidOperationException("BotController could not bind the recording pawn.");
+        ulong boundGeneration = BotController.PawnGeneration(owner.Slot);
+        if (!BotController.StartRecord(owner.Slot))
+        {
+            if (owner.Resolve() != null && boundGeneration != 0 && BotController.PawnGeneration(owner.Slot) == boundGeneration)
+                BotController.ResetPawn(owner.Slot);
+            throw new InvalidOperationException("BotController rejected recording. Check bc_status.");
+        }
+        _capture = new Capture(owner, map, name, now + 120, BotController.PawnGeneration(owner.Slot));
+    }
+
+    public bool OwnedBy(CCSPlayerController player) => _capture?.Owner.Controls(player) == true;
+
+    public string Finish(CCSPlayerController player)
+    {
+        var capture = _capture ?? throw new InvalidOperationException("There is no active recording.");
+        if (!capture.Owner.Controls(player)) throw new InvalidOperationException("Only the recording's owner can finish it.");
+        if (!string.Equals(capture.Map, Server.MapName, StringComparison.OrdinalIgnoreCase) ||
+            capture.Owner.Resolve()?.PlayerPawn.Value is not { IsValid: true, LifeState: 0 })
+        {
+            Cancel();
+            throw new InvalidOperationException("Your recording pawn or map changed. Start a new recording.");
+        }
+
+        int slot = capture.Owner.Slot;
+        if (capture.PendingSave == null)
+        {
+            if (capture.Generation == 0 || BotController.PawnGeneration(slot) != capture.Generation)
+            {
+                _capture = null;
+                throw new InvalidOperationException("BotController ended or replaced this capture. Start a new recording.");
+            }
+            if (!BotController.StopRecord(slot)) throw new InvalidOperationException("BotController could not stop the capture.");
+            try { capture.PendingSave = ScenarioTrack.CaptureStopped(slot); }
+            catch { _capture = null; throw; }
+        }
+        // Keep the copied track on an I/O failure so the owner can retry recordstop.
+        capture.PendingSave.Save(PathFor(capture.Map, capture.Name), capture.Map);
+        _capture = null;
+        return capture.Name;
+    }
+
+    public void Cancel(CCSPlayerController player)
+    {
+        if (!OwnedBy(player)) throw new InvalidOperationException("Only the recording's owner can cancel it.");
+        Cancel();
+    }
+
+    public void Cancel()
+    {
+        var capture = _capture;
+        _capture = null;
+        if (capture is { PendingSave: null, Generation: > 0 } && capture.Owner.Resolve() != null &&
+            BotController.PawnGeneration(capture.Owner.Slot) == capture.Generation)
+            BotController.StopRecord(capture.Owner.Slot);
+    }
+
+    public void Tick(float now, bool inPractice)
+    {
+        if (_capture is { } capture)
+        {
+            var player = capture.Owner.Resolve();
+            if (!inPractice || player?.PlayerPawn.Value is not { IsValid: true, LifeState: 0 } ||
+                !string.Equals(Server.MapName, capture.Map, StringComparison.OrdinalIgnoreCase))
+            {
+                Cancel();
+                player?.PrintToChat("[CsScenario] Recording cancelled because practice, your map or your pawn changed.");
+            }
+            else if (capture.PendingSave != null)
+            {
+                if (now >= capture.Deadline + 120)
+                {
+                    Cancel();
+                    player.PrintToChat("[CsScenario] Unsaved recording expired.");
+                }
+            }
+            else if (BotController.PawnGeneration(capture.Owner.Slot) != capture.Generation)
+            {
+                _capture = null;
+                player.PrintToChat("[CsScenario] BotController ended the recording. Start a new capture.");
+            }
+            else if (now >= capture.Deadline || BotController.RecordedTickCount(capture.Owner.Slot) >= ScenarioTrack.MaximumTicks)
+            {
+                try { player.PrintToChat($"[CsScenario] Recording limit reached. Saved '{Finish(player)}'."); }
+                catch (Exception ex)
+                {
+                    string retry = capture.PendingSave == null ? "" : " Retry recordstop after correcting the file error.";
+                    player.PrintToChat($"[CsScenario] Recording could not be saved. {ex.Message}{retry}");
+                }
+            }
+        }
+
+        foreach (var (slot, playback) in _playing)
+        {
+            var bot = playback.Bot.Resolve();
+            if (bot == null || playback.Generation != BotController.PawnGeneration(slot) || !BotController.IsReplaying(slot))
+                _playing.Remove(slot);
+            else if (!inPractice || bot.PlayerPawn.Value is not { IsValid: true, LifeState: 0 })
+                Stop(bot);
+        }
+    }
+
+    public ScenarioTrack Load(string map, string name)
+    {
+        if (!string.Equals(map, Server.MapName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The replay map changed.");
+        var path = PathFor(map, name);
+        if (!File.Exists(path)) throw new InvalidOperationException($"No recording '{name}' on this map.");
+        return ScenarioTrack.Read(path, map);
+    }
+
+    public ScenarioPoint GetStart(string map, string name) => Load(map, name).Start;
+
+    public string ImportBotReplay(CCSPlayerController player, string map, string name)
+    {
+        name = ScenarioNames.Id(name);
+        var plugin = PracticeBotRequest.FindLoadedPlugin("BotReplay.BotReplayPlugin");
+        var export = plugin?.GetType().GetMethod("ExportScenarioRecordingV1", [typeof(CCSPlayerController), typeof(string)]);
+        if (export == null) throw new InvalidOperationException("Import requires a BotReplay build with the scenario export API.");
+        if (export.Invoke(plugin, [player, map]) is not ValueTuple<byte[], byte[], byte[], byte[]> data)
+            throw new InvalidOperationException("BotReplay has no completed recording for this map. Use .botrec and .botstop first.");
+
+        ScenarioTrack.FromBotReplay(data.Item1, data.Item2, data.Item3, data.Item4).Save(PathFor(map, name), map);
+        return name;
+    }
+
+    public void Play(CCSPlayerController bot, string map, string name) => Play(bot, Load(map, name));
+
+    public void Play(CCSPlayerController bot, ScenarioTrack track)
+    {
+        var actor = Actor.From(bot, bot: true);
+        int slot = actor.Slot;
+        if (BotController.IsReplaying(slot)) throw new InvalidOperationException("This bot is already replaying a recording.");
+        bool alreadyBound = BotController.PawnGeneration(slot) != 0;
+        if (!BotController.SetReplayPawn(slot, bot.PlayerPawn.Value!.Handle))
+            throw new InvalidOperationException("Could not bind the replay bot's pawn.");
+        ulong generation = BotController.PawnGeneration(slot);
+        if (generation == 0 || !BotController.LoadReplay(slot, track.Ticks, track.Subticks, track.Commands, track.History, generation) ||
+            !BotController.StartReplay(slot))
+        {
+            if (!alreadyBound && actor.Resolve() != null && generation != 0 && BotController.PawnGeneration(slot) == generation)
+                BotController.ResetPawn(slot);
+            throw new InvalidOperationException("BotController rejected this recording or pawn. Check bc_status and the server log.");
+        }
+        _playing[slot] = new Playback(actor, BotController.PawnGeneration(slot));
+    }
+
+    public bool IsPlaying(CCSPlayerController bot) =>
+        bot.IsValid && _playing.TryGetValue(bot.Slot, out var playback) && playback.Bot.Controls(bot) &&
+        playback.Bot.Resolve() != null && playback.Generation == BotController.PawnGeneration(bot.Slot) && BotController.IsReplaying(bot.Slot);
+
+    public void Stop(CCSPlayerController bot)
+    {
+        if (!bot.IsValid || !_playing.TryGetValue(bot.Slot, out var playback) || !playback.Bot.Controls(bot)) return;
+        _playing.Remove(bot.Slot);
+        if (playback.Bot.Resolve() != null && playback.Generation != 0 && BotController.PawnGeneration(bot.Slot) == playback.Generation)
+            BotController.StopReplay(bot.Slot);
+    }
+
+    public void StopAll()
+    {
+        Cancel();
+        foreach (var playback in _playing.Values)
+            if (playback.Bot.Resolve() is { } bot) Stop(bot);
+        _playing.Clear();
+    }
+}
