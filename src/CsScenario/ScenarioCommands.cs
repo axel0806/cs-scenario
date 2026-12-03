@@ -3,17 +3,20 @@ using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Admin;
 using CounterStrikeSharp.API.Modules.Commands;
+using CounterStrikeSharp.API.Modules.Utils;
 
 namespace CsScenario;
 
 public sealed partial class CsScenarioPlugin
 {
+    private const string BotUsage = "bot <id> <passive|defender|replay> <stand|crouch> <target|support> <weapon|none|recorded> [recording]";
     private readonly Dictionary<ulong, Draft> _drafts = new();
 
     private HookResult OnChat(CCSPlayerController? player, CommandInfo command)
     {
         var words = command.GetArg(1).Trim().Trim('"').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0 || !words[0].Equals(".scenario", StringComparison.OrdinalIgnoreCase))
+        if (words.Length == 0 || !(words[0].Equals(".sc", StringComparison.OrdinalIgnoreCase) ||
+            words[0].Equals(".scenario", StringComparison.OrdinalIgnoreCase)))
             return HookResult.Continue;
         Execute(player, words[1..]);
         return HookResult.Handled;
@@ -34,7 +37,7 @@ public sealed partial class CsScenarioPlugin
             if (verb is "help" or "status")
             {
                 if (verb == "status") Status(player);
-                else PrintHelp(player);
+                else PrintHelp(player, args.ElementAtOrDefault(1));
                 return;
             }
             if (verb == "stop")
@@ -75,17 +78,22 @@ public sealed partial class CsScenarioPlugin
             {
                 RequireLength(args, 2, 2, "new <id>");
                 var id = ScenarioNames.Id(args[1]);
-                if (_catalog.List(map).Contains(id)) throw new InvalidOperationException($"'{id}' already exists. Use .scenario edit {id}.");
+                if (_catalog.List(map).Contains(id)) throw new InvalidOperationException($"'{id}' already exists. Use .sc edit {id}.");
                 _drafts[player.SteamID] = new Draft(new ScenarioDefinition(id, map, ScenarioPoint.Capture(player), []), false);
                 Say(player, $"Draft '{id}' created with your current position and facing.");
                 break;
             }
             case "edit":
             {
+                if (args.ElementAtOrDefault(1)?.StartsWith('@') == true)
+                {
+                    EditPlaylist(player, map, verb, args);
+                    break;
+                }
                 RequireLength(args, 2, 2, "edit <id>");
                 var id = ScenarioNames.Id(args[1]);
                 _drafts[player.SteamID] = new Draft(_catalog.Load(map, id), true);
-                Say(player, $"Editing '{id}'. Use .scenario save to keep changes.");
+                Say(player, $"Editing '{id}'. Use .sc save to keep changes.");
                 break;
             }
             case "player":
@@ -97,10 +105,22 @@ public sealed partial class CsScenarioPlugin
                 break;
             }
             case "bot":
-                SetBot(player, map, args);
+            case "target":
+            case "support":
+            case "defender":
+            case "replay":
+            {
+                var recent = verb == "replay" && args.Length == 1 ? _recordings.RecentRecording(player, map) : null;
+                SetBot(player, map, ExpandBotPreset(verb, args, recent), implicitId: verb == "replay" && args.Length <= 2);
                 break;
+            }
             case "remove":
             {
+                if (args.ElementAtOrDefault(1)?.StartsWith('@') == true)
+                {
+                    EditPlaylist(player, map, verb, args);
+                    break;
+                }
                 RequireLength(args, 2, 2, "remove <bot-id>");
                 var id = ScenarioNames.Id(args[1]);
                 if (GetDraft(player).Definition.Bots.RemoveAll(bot => bot.Id == id) == 0)
@@ -111,7 +131,7 @@ public sealed partial class CsScenarioPlugin
             case "weapon":
             {
                 RequireLength(args, 2, 2, "weapon <weapon_name|keep>");
-                var weapon = ScenarioNames.Weapon(args[1], "keep");
+                var weapon = WeaponArgument(args[1], "keep");
                 var draft = GetDraft(player);
                 draft.Definition = draft.Definition with { PlayerWeapon = weapon };
                 Say(player, $"Trainee weapon set to '{weapon}'.");
@@ -134,6 +154,7 @@ public sealed partial class CsScenarioPlugin
                 var draft = GetDraft(player);
                 _catalog.Save(draft.Definition, draft.Overwrite);
                 draft.Overwrite = true;
+                GetPlaylistEditor(player.SteamID, draft.Definition.Map).LastScenario = draft.Definition.Id;
                 Say(player, $"Saved '{draft.Definition.Id}'.");
                 break;
             }
@@ -145,39 +166,80 @@ public sealed partial class CsScenarioPlugin
                 foreach (var group in ids.Chunk(4)) Say(player, string.Join(", ", group));
                 break;
             }
+            case "playlist":
+                ManagePlaylists(player, map, args);
+                break;
+            case "add":
+                AddToPlaylist(player, map, args);
+                break;
+            case "move":
+                EditPlaylist(player, map, verb, args);
+                break;
+            case "run":
+                RequireLength(args, 1, 1, "run");
+                RunSelectedPlaylist(player, map);
+                break;
             case "play":
             case "retry":
             case "next":
             {
-                RequireLength(args, 1, verb == "play" ? 2 : 1, verb == "play" ? "play [id]" : verb);
-                RequireAttemptOwner(player);
-                var id = SelectScenario(player, map, verb, args.ElementAtOrDefault(1));
-                Start(player, _catalog.Load(map, id));
+                RequireLength(args, 1, verb == "play" ? 2 : 1, verb == "play" ? "play [id|@playlist]" : verb);
+                PlaySelected(player, map, verb, args.ElementAtOrDefault(1));
                 break;
             }
             case "record":
                 RequireLength(args, 2, 2, "record <name>");
                 if (_attempt != null) throw new InvalidOperationException("Stop the current scenario before recording.");
                 _recordings.Begin(player, map, args[1], ScenarioPoint.Capture(player), Server.CurrentTime);
-                Say(player, "Recording. Use .scenario recordstop to save the take.");
+                Say(player, "Recording. Use .sc recordstop to save the take.");
                 break;
             case "recordstop":
                 RequireLength(args, 1, 1, "recordstop");
-                Say(player, $"Saved recording '{_recordings.Finish(player)}'.");
+                Say(player, $"Saved recording '{_recordings.Finish(player)}'. Use .sc replay to add it to your draft.");
                 break;
             case "import":
                 RequireLength(args, 2, 2, "import <name>");
-                Say(player, $"Imported BotReplay recording '{_recordings.ImportBotReplay(player, map, args[1])}'.");
+                Say(player, $"Imported BotReplay recording '{_recordings.ImportBotReplay(player, map, args[1])}'. Use .sc replay to add it to your draft.");
                 break;
             default:
-                throw new ArgumentException("Unknown action. Use .scenario help.");
+                throw new ArgumentException("Unknown action. Use .sc help.");
         }
     }
 
-    private void SetBot(CCSPlayerController player, string map, string[] args)
+    private static string[] ExpandBotPreset(string verb, string[] args, string? recent)
     {
-        const string usage = "bot <id> <passive|defender|replay> <stand|crouch> <target|support> <weapon|none> [recording]";
-        RequireLength(args, 6, 7, usage);
+        switch (verb)
+        {
+            case "target":
+            case "support":
+                RequireLength(args, 2, 3, $"{verb} <id> [stand|crouch]");
+                var defaultPose = verb == "support" ? "crouch" : "stand";
+                return ["bot", args[1], "passive", args.ElementAtOrDefault(2) ?? defaultPose, verb, "none"];
+            case "defender":
+            {
+                RequireLength(args, 2, 4, "defender <id> [weapon] [stand|crouch]");
+                var weaponOrPose = args.ElementAtOrDefault(2)?.ToLowerInvariant();
+                var poseOnly = args.Length == 3 && weaponOrPose is "stand" or "crouch";
+                var weapon = poseOnly ? "ak47" : weaponOrPose ?? "ak47";
+                var pose = args.ElementAtOrDefault(3) ?? (poseOnly ? weaponOrPose! : "stand");
+                return ["bot", args[1], "defender", pose, "target", weapon];
+            }
+            case "replay":
+            {
+                RequireLength(args, 1, 4, "replay [recording] or .sc replay <id> <recording> [weapon|none]");
+                var recording = args.Length >= 3 ? args[2] : args.ElementAtOrDefault(1) ?? recent ??
+                    throw new InvalidOperationException("Use .sc replay <recording> for a saved take.");
+                var id = args.Length >= 3 ? args[1] : recording;
+                return ["bot", id, "replay", "stand", "target", args.ElementAtOrDefault(3) ?? ScenarioBot.RecordedLoadout, recording];
+            }
+            default:
+                return args;
+        }
+    }
+
+    private void SetBot(CCSPlayerController player, string map, string[] args, bool implicitId)
+    {
+        RequireLength(args, 6, 7, BotUsage);
         var draft = GetDraft(player);
         var id = ScenarioNames.Id(args[1]);
         var behavior = args[2].ToLowerInvariant() switch
@@ -185,25 +247,55 @@ public sealed partial class CsScenarioPlugin
             "passive" => BotBehavior.Passive,
             "defender" => BotBehavior.Defender,
             "replay" => BotBehavior.Replay,
-            _ => throw new ArgumentException($"Usage: .scenario {usage}")
+            _ => throw new ArgumentException($"Usage: .sc {BotUsage}")
         };
         var crouch = ParseChoice(args[3], "crouch", "stand");
         var target = ParseChoice(args[4], "target", "support");
-        var weapon = ScenarioNames.Weapon(args[5], "none");
+        var weapon = args[5].Equals(ScenarioBot.RecordedLoadout, StringComparison.OrdinalIgnoreCase)
+            ? ScenarioNames.BotWeapon(args[5], behavior) : WeaponArgument(args[5], "none");
         if (behavior == BotBehavior.Defender && weapon == "none") throw new ArgumentException("A defender needs a firearm.");
-        if ((behavior == BotBehavior.Replay) != (args.Length == 7)) throw new ArgumentException($"Usage: .scenario {usage}");
+        if ((behavior == BotBehavior.Replay) != (args.Length == 7)) throw new ArgumentException($"Usage: .sc {BotUsage}");
 
         var replay = args.Length == 7 ? ScenarioNames.Id(args[6]) : null;
-        var start = replay == null ? ScenarioPoint.Capture(player) : _recordings.GetStart(map, replay);
-        var bot = new ScenarioBot(id, start, behavior, crouch, target, weapon, replay);
         var bots = draft.Definition.Bots;
         var index = bots.FindIndex(existing => existing.Id == id);
+        if (implicitId && index >= 0)
+        {
+            if (bots[index].Replay != replay)
+                throw new InvalidOperationException($"'{id}' is already used by another bot. Use .sc replay <new-id> {replay}.");
+            Say(player, $"Recording '{replay}' is already assigned to '{id}' in this draft. Use .sc save.");
+            return;
+        }
+
+        var track = replay == null ? null : _recordings.Load(map, replay);
+        var recordedGear = weapon == ScenarioBot.RecordedLoadout
+            ? ScenarioReplayLoadout.ForTrack(track!, player.TeamNum == (byte)CsTeam.CounterTerrorist) : [];
+        var bot = new ScenarioBot(id, track?.Start ?? ScenarioPoint.Capture(player), behavior, crouch, target, weapon, replay);
         if (index >= 0) bots[index] = bot;
         else if (bots.Count < ScenarioDefinition.MaxBots) bots.Add(bot);
         else throw new InvalidOperationException($"A scenario supports up to {ScenarioDefinition.MaxBots} bots.");
 
-        var placement = replay == null ? "authored" : "recorded";
-        Say(player, $"Saved '{id}' in the draft at its {placement} start.");
+        var placement = replay == null ? "your current position" : $"recording '{replay}'";
+        var role = target ? "target" : "support";
+        var posture = crouch ? "crouched" : "standing";
+        var loadout = weapon switch
+        {
+            "none" => "unarmed",
+            ScenarioBot.RecordedLoadout when recordedGear.Length == 0 => "unarmed",
+            ScenarioBot.RecordedLoadout => $"with {string.Join(", ", recordedGear.Select(item => item["weapon_".Length..]))}",
+            _ => $"with {weapon}"
+        };
+        Say(player, $"Draft bot '{id}' is a {posture} {args[2].ToLowerInvariant()} {role}, {loadout}, from {placement}. Use .sc save.");
+    }
+
+    private static string WeaponArgument(string value, string sentinel)
+    {
+        var weapon = value.ToLowerInvariant();
+        if (weapon == sentinel || weapon.StartsWith("weapon_", StringComparison.Ordinal))
+            return ScenarioNames.Weapon(weapon, sentinel);
+        if (weapon is "stand" or "crouch" or "target" or "support" or "keep" or "none" or ScenarioBot.RecordedLoadout)
+            throw new ArgumentException($"Use a weapon name such as ak47 or '{sentinel}'.");
+        return ScenarioNames.Weapon($"weapon_{weapon}", sentinel);
     }
 
     private string SelectScenario(CCSPlayerController player, string map, string verb, string? id)
@@ -220,7 +312,7 @@ public sealed partial class CsScenarioPlugin
     }
 
     private Draft GetDraft(CCSPlayerController player) => _drafts.TryGetValue(player.SteamID, out var draft)
-        ? draft : throw new InvalidOperationException("Use .scenario new <id> or .scenario edit <id> first.");
+        ? draft : throw new InvalidOperationException("Use .sc new <id> or .sc edit <id> first.");
 
     private void RequireAttemptOwner(CCSPlayerController player)
     {
@@ -234,14 +326,41 @@ public sealed partial class CsScenarioPlugin
         Say(player, $"{activity}. Practice: {(ScenarioBots.InPractice() ? "on" : "off")}. BotController: {(ScenarioRecordings.NativeReady() ? "ready" : "unavailable")}.");
         if (_drafts.TryGetValue(player.SteamID, out var draft))
             Say(player, $"Draft '{draft.Definition.Id}' has {draft.Definition.Bots.Count} bots on {draft.Definition.Map}.");
+        if (_playlistProgress.TryGetValue(player.SteamID, out var progress))
+            Say(player, $"{progress.Position} · {progress.Scenario}");
+        if (_playlistEditors.TryGetValue(player.SteamID, out var editor) && editor.Selected is { } selected)
+            Say(player, $"Selected playlist @{selected}.");
         if (_recordings.IsRecording) Say(player, "A recording is in progress or awaiting save.");
     }
 
-    private static void PrintHelp(CCSPlayerController player)
+    private static void PrintHelp(CCSPlayerController player, string? topic)
     {
-        Say(player, ".scenario list | play [id] | retry | next | stop | status");
-        Say(player, ".scenario new <id> | edit <id> | player | bot | remove <bot-id> | weapon | limit | save");
-        Say(player, ".scenario record <name> | recordstop | recordcancel | import <name>");
+        if (string.Equals(topic, "playlist", StringComparison.OrdinalIgnoreCase))
+        {
+            Say(player, ".sc playlist warmup selects a playlist for editing. Use .sc playlist to list saved playlists.");
+            Say(player, ".sc add adds your last saved or started drill. Use .sc add <scenario> to pick one.");
+            Say(player, ".sc run starts the selected playlist. Use .sc next or .sc retry.");
+            Say(player, ".sc play @warmup starts a named playlist. Use .sc move, .sc remove or .sc edit with @warmup for edits.");
+            Say(player, ".sc move @warmup <from> <to> | .sc remove @warmup <position> | .sc edit @warmup <scenarios>");
+            return;
+        }
+        if (string.Equals(topic, "bot", StringComparison.OrdinalIgnoreCase))
+        {
+            Say(player, ".sc target <id> [stand|crouch] or .sc support <id> [stand|crouch]");
+            Say(player, "Targets stand by default. Supports crouch by default.");
+            Say(player, ".sc defender <id> [weapon] [stand|crouch] defaults to an AK-47.");
+            Say(player, ".sc replay [recording] adds your latest or named take with recorded gear.");
+            Say(player, ".sc replay <id> <recording> [weapon|none] sets a custom bot ID.");
+            Say(player, $".sc {BotUsage}");
+            return;
+        }
+
+        Say(player, ".sc new <id> | edit <id> | player | save");
+        Say(player, ".sc target wide | defender corner | support base | replay");
+        Say(player, ".sc help bot for full bot syntax. Use .sc remove <id> to remove a draft bot.");
+        Say(player, ".sc list | play [id|@playlist] | retry | next | stop | status");
+        Say(player, ".sc playlist <name> | add [scenario] | run | help playlist");
+        Say(player, ".sc limit <seconds> | weapon <weapon|keep> | record <name> | recordstop | recordcancel | import <name>");
     }
 
     private static bool ParseChoice(string input, string yes, string no) => input.ToLowerInvariant() switch
@@ -253,7 +372,7 @@ public sealed partial class CsScenarioPlugin
 
     private static void RequireLength(string[] args, int minimum, int maximum, string usage)
     {
-        if (args.Length < minimum || args.Length > maximum) throw new ArgumentException($"Usage: .scenario {usage}");
+        if (args.Length < minimum || args.Length > maximum) throw new ArgumentException($"Usage: .sc {usage}");
     }
 
     private sealed class Draft(ScenarioDefinition definition, bool overwrite)

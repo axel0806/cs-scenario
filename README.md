@@ -4,19 +4,41 @@ CS Scenario is a CounterStrikeSharp plugin for repeatable CS2 drills in MatchZy 
 
 ## Set up a first peek
 
-Join T or CT, enter MatchZy practice with `.prac` and use an account with the `@css/root` permission. The trainee must be the only human on a playing team. Spectators can watch. If someone joins T or CT during an attempt, the plugin aborts it. Type the commands below in your client console. In chat, use `.scenario` in place of `css_scenario`.
+Join T or CT, enter MatchZy practice with `.prac` and use an account with the `@css/root` permission. The trainee must be the only human on a playing team. Spectators can watch. If someone joins T or CT during an attempt, the plugin aborts it. Type the commands below in chat.
 
-1. Stand at the start of the peek, face the intended angle and enter `css_scenario new corner-peek`. This captures your feet position and view angles.
-2. Walk to the defender's position, face the approach and enter `css_scenario bot corner defender stand target weapon_ak47`. The plugin captures that position and facing for the bot.
-3. Enter `css_scenario limit 20`, then `css_scenario save`.
-4. Enter `css_scenario play corner-peek` and wait for the drill to arm. Release any held movement key and press a direction. You move immediately. One second later the defenders activate, damage becomes live and your 20 seconds begin.
-5. Kill the target to succeed. Death or timeout ends the run. Enter `css_scenario retry` for another attempt or `css_scenario next` to play the next saved drill on this map.
+1. Stand at the start of the peek, face the intended angle and enter `.sc new corner-peek`. This captures your feet position and view angles.
+2. Walk to the defender's position, face the approach and enter `.sc defender corner`. This places a standing defender with an AK-47 at your position and facing.
+3. Enter `.sc limit 20`, then `.sc save`.
+4. Enter `.sc play corner-peek` and wait for the drill to arm. Release any held movement key and press a direction. You stay at your saved start for one second. At **Go!**, movement, defenders and damage become live and your 20 seconds begin.
+5. Kill the target to succeed. Death or timeout ends the run. Enter `.sc retry` for another attempt or `.sc next` to play the next saved drill on this map.
 
-To move the defender later, use `css_scenario edit corner-peek`, walk to the new location, repeat the `bot corner …` command and save. Capture positions on the map version where you intend to practice.
+To move the defender later, use `.sc edit corner-peek`, walk to the new location, repeat `.sc defender corner` and save. Capture positions on the map version where you intend to practice.
+
+Each attempt clears grenade projectiles, smokes and fire across the practice map when the drill arms and again at **Go!**. It also clears flash effects on the trainee and staged scenario bots. Players and replay bots keep their staged loadouts.
+
+An armed attempt sets `sv_infinite_ammo 2` for unlimited reserve ammo with normal reloads. When the attempt ends in practice, the plugin restores the previous value if the setting still matches what it applied.
+
+## Playlists
+
+1. `.sc playlist warmup` selects a playlist on the current map.
+2. `.sc add` adds the drill you last saved or started. To pick a named drill, use `.sc add boost`. The first addition saves the playlist.
+3. `.sc run` starts at the first entry. Use `.sc next` to advance and `.sc retry` to repeat the current drill. The list wraps around and can contain repeat entries.
+
+| Command | Effect |
+| --- | --- |
+| `.sc playlist` | List this map’s playlists. |
+| `.sc playlist warmup` | Select `warmup` and show its numbered entries. |
+| `.sc play @warmup` | Start `warmup` from the first entry. |
+| `.sc add @warmup boost` | Append directly to `warmup`. |
+| `.sc move @warmup 3 1` | Move entry 3 to the first position. |
+| `.sc remove @warmup 2` | Remove entry 2. |
+| `.sc edit @warmup boost peek` | Replace the list in the order given. |
+
+Playlist edits save immediately. Use `.sc run` again to start the selected playlist with its edited order. You can also give scenario names after a new playlist’s name to save a list in one command. `.sc save` saves the scenario draft. Starting a standalone drill with `.sc play peek` returns `.sc next` to alphabetical order.
 
 ## Commands
 
-Use the prefix `css_scenario` in the console or `.scenario` in chat before each action. Choose short IDs such as `corner-peek` or `boost_base`. Scenario and bot IDs allow up to 48 letters, digits, hyphens or underscores and must start with a letter or digit. A saved drill holds one to eight bots with unique IDs.
+Use `.sc` in chat or `css_sc` in the client console before each action. The `.scenario` and `css_scenario` prefixes also work. Weapon arguments accept both `ak47` and `weapon_ak47`. Choose short IDs such as `corner-peek` or `boost_base`. Scenario and bot IDs allow up to 48 letters, digits, hyphens or underscores and must start with a letter or digit. A saved drill holds one to eight bots with unique IDs.
 
 | Action | Effect |
 | --- | --- |
@@ -25,16 +47,21 @@ Use the prefix `css_scenario` in the console or `.scenario` in chat before each 
 | `player` | Replace the draft's trainee start with your current origin and facing. |
 | `weapon <weapon_name\|keep>` | Select the trainee weapon, e.g. `weapon_m4a1`. The default `keep` uses the available loadout. |
 | `limit <seconds>` | Set the live attempt limit from 1 to 300 seconds. Defaults to 30. |
-| `bot <id> <passive\|defender\|replay> <stand\|crouch> <target\|support> <weapon_name\|none> [recording]` | Add or replace a bot. Passive bots and defenders use your current position and facing. Replay bots use the recording's start. Armed replay bots carry its knife and grenade types alongside the configured weapon. |
+| `target <id> [stand\|crouch]` | Place an unarmed objective at your position and facing. Defaults to standing. |
+| `defender <id> [weapon] [stand\|crouch]` | Place a stationary armed objective at your position and facing. Defaults to standing with an AK-47. |
+| `support <id> [stand\|crouch]` | Place an unarmed support bot at your position and facing. Defaults to crouching. |
+| `replay [recording]` | Use your latest saved or imported take on this map, or name a saved take. The bot uses the take's name, start and recorded gear. |
+| `replay <id> <recording> [weapon\|none]` | Choose a bot ID for a saved replay. Leave the weapon blank for recorded gear or use `none` for an unarmed replay. |
+| `bot <id> <passive\|defender\|replay> <stand\|crouch> <target\|support> <weapon_name\|none\|recorded> [recording]` | Set every bot option. Passive bots and defenders use your position and facing. Replay bots use the take's start and accept `recorded` for automatic gear. A manually armed replay carries its recorded knife and grenade types alongside the configured weapon. |
 | `remove <bot-id>` | Remove the named bot from the draft. |
 | `save` | Validate the draft and persist it for this map. Include at least one target. |
 | `list` | List this map's saved scenarios. |
-| `play [id]` | Start a saved scenario. Omitting the ID chooses a random scenario on the current map. |
-| `retry` | Restage the current or most recent drill. |
-| `next` | Advance alphabetically through this map's saved drills and wrap to the first. |
+| `play [id\|@playlist]` | Start a saved scenario or the first entry in a playlist. Omitting the ID chooses a random scenario on the current map. |
+| `retry` | Restage the current playlist entry or most recent drill. |
+| `next` | Advance in playlist order, or alphabetically when playing standalone drills. Wraps to the first entry. |
 | `stop` | End the scenario session and clean up its bots. |
-| `status` | Inspect the session, draft, practice flag and native controller availability. |
-| `help` | Show the in-game command summary. |
+| `status` | Inspect the session, playlist position, draft, practice flag and native controller availability. |
+| `help [bot\|playlist]` | Show the in-game command summary, bot syntax or playlist commands. |
 | `record <name>` | Start capturing your inputs for a named recording on this map. |
 | `recordstop` | Finish and save the recording. |
 | `recordcancel` | Discard the active capture. |
@@ -42,12 +69,14 @@ Use the prefix `css_scenario` in the console or `.scenario` in chat before each 
 
 ## Choose the bot for the drill
 
-- **Passive target.** For crosshair placement, use `css_scenario bot wide passive stand target none`. It holds the authored pose. The run ends when you kill every bot marked `target`.
-- **Stationary defender.** For a contested peek, use `defender` with a firearm. Its scripted aim and fire use line of sight to the trainee and real weapon shots while its position stays fixed.
-- **Static boost.** At the base position enter `css_scenario bot base passive crouch support none`. Move to the legal position for the upper bot's feet and enter `css_scenario bot top defender stand target weapon_m4a1`. Use a practice partner or the map geometry to reach the intended height. A standing base needs a correspondingly higher upper position. Support bots do not count toward the objective.
-- **Recorded peek with a grenade.** Carry an AK-47 and a grenade, draw your knife, and enter `css_scenario record swing` at the opponent's start. Run with the knife, throw the grenade, switch to the AK-47, and enter `css_scenario recordstop`. Add the bot to your draft with `css_scenario bot swinger replay stand target weapon_ak47 swing` and save. The bot starts at the captured position and follows the recorded inputs, including weapon switches and attacks. Use the same firearm in the bot command as in the recording. The server's grenade carry limits and ammo settings apply. Use `none` for an unarmed replay. Once the recording ends, the bot holds its final pose. A moving replay with independent live aim is a future investigation.
+All scenario bots start each attempt with full kevlar and a helmet, including unarmed targets and support bots.
 
-If you already record with BotReplay, run `.botrec` and `.botstop` as usual, then use `.scenario import swing` while still on the same map. Assign `swing` to a replay bot using the command above. You can still run `.botplay` on the original take. For scenario playback, author the bot with the weapon it needs. BotReplay's own `.botplay` continues to supply grenades for its normal grenade practice workflow.
+- **Passive target.** For crosshair placement, use `.sc target wide`. It holds the authored pose. The run ends when you kill every bot marked `target`.
+- **Stationary defender.** For a contested peek, use `defender` with a firearm. Its scripted aim and fire use line of sight to the trainee and real weapon shots while its position stays fixed.
+- **Static boost.** At the base position enter `.sc support base`. Move to the legal position for the upper bot's feet and enter `.sc defender top`. Use a practice partner or the map geometry to reach the intended height. A standing base needs a correspondingly higher upper position. Support bots do not count toward the objective.
+- **Recorded peek with a grenade.** Carry an AK-47 and a grenade, draw your knife, and enter `.sc record swing` at the opponent's start. Run with the knife, throw the grenade, switch to the AK-47, and enter `.sc recordstop`. Enter `.sc replay` to add `swing` to your draft with its recorded gear, then `.sc save`. The bot follows the recorded inputs, including weapon switches and attacks, and holds its final pose when the take ends. Automatic loadouts support standard grenades and one item per other gear slot. The knife and Zeus share a slot in BotController's lookup. The server's carry limits and ammo settings apply. A moving replay with independent live aim is a future investigation.
+
+If you already record with BotReplay, run `.botrec` and `.botstop`, then use `.sc import swing` and `.sc replay` on the same map. The original take is also available through `.botplay`. After a plugin reload or map change, select a saved take by name, for example `.sc replay swing`. If a different bot already uses that ID, give the replay a custom one with `.sc replay swinger swing`.
 
 ## Build and stage
 
@@ -84,7 +113,11 @@ Use the same installable ZIP layout as BotReplay and RoundSummary. [BotReplay v1
 
 ## Data and updates
 
-Scenario definitions live under `game/csgo/addons/counterstrikesharp/configs/plugins/CsScenario/scenarios/<map>/<id>.json`. Map names containing paths use a hashed directory name. Named recordings live in the sibling `recordings/<map>/<name>.csrec` tree. Recording names follow the same rules as scenario IDs. Capture attempts to save automatically at two minutes, and each map can hold up to 128 named recordings. Saving over a recording name updates the route used by drills that reference it. Back up the entire `configs/plugins/CsScenario/` directory to keep scenarios and their referenced recordings together.
+Use `.sc save` to write the draft to `game/csgo/addons/counterstrikesharp/configs/plugins/CsScenario/scenarios/<map>/<id>.json`. For example, `dust2-nest` on Dust2 is saved as `scenarios/de_dust2/dust2-nest.json` under that plugin's config directory. Saved scenarios persist across map changes and server restarts. Map names containing paths use a hashed directory name. Named recordings live in the sibling `recordings/<map>/<name>.csrec` tree. Recording names follow the same rules as scenario IDs. Capture attempts to save automatically at two minutes, and each map can hold up to 128 named recordings. Saving over a recording name updates the route used by drills that reference it. Back up the entire `configs/plugins/CsScenario/` directory to keep scenarios and their referenced recordings together.
+
+Save bots with explicit weapons for scenarios you need to open with CsScenario v0.1.1. Automatic loadouts store `recorded` as the bot weapon and use the existing recording file.
+
+Playlists live in the sibling `playlists/<map>/<name>.json` tree. They reference saved scenario IDs and survive server restarts. A map can hold up to 128 playlists, each with up to 64 entries.
 
 In the reference Compose stack, the `cs2` service stores the game in the `cs2-data` volume. The managed entrypoint overlays the Metamod, CounterStrikeSharp, MatchZy and BotReplay packages on restart. A separate `plugins/CsScenario/` directory survives that overlay. The stack's config backup includes the `configs/` tree. Keep the matching plugin build separately so you can restore it alongside the data after replacing a volume.
 

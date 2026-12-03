@@ -26,12 +26,20 @@ internal sealed record ScenarioTrack(ReplayTick[] Ticks, SubtickMove[] Subticks,
         }
     }
 
-    internal IEnumerable<string> RecordedEquipment(bool terrorist) => Ticks.Select(tick => tick.WeaponDefIndex)
-        .Concat(Commands.Where(command => (command.Fields & WeaponSelectField) != 0).Select(command => command.WeaponSelect))
-        .Concat(Ticks.Where(tick => tick.EventFlags != 0).Select(tick => tick.EventWeaponDefIndex))
+    internal IEnumerable<string> RecordedEquipment(bool terrorist) => RecordedWeaponDefinitions()
         .Select(definition => ReplayEquipmentName(definition, terrorist))
         .OfType<string>()
         .Distinct(StringComparer.Ordinal);
+
+    internal IEnumerable<int> RecordedWeaponDefinitions()
+    {
+        for (int i = 0; i < Ticks.Length; i++)
+        {
+            yield return Ticks[i].WeaponDefIndex;
+            if ((Commands[i].Fields & WeaponSelectField) != 0) yield return Commands[i].WeaponSelect;
+            if (Ticks[i].EventFlags != 0) yield return Ticks[i].EventWeaponDefIndex;
+        }
+    }
 
     // BotController captures the shared knife ID and resolves either team's fire grenade.
     internal static string? ReplayEquipmentName(int definition, bool terrorist) => definition switch

@@ -54,6 +54,7 @@ internal sealed class ScenarioRecordings(string directory)
 
     private Capture? _capture;
     private readonly Dictionary<int, Playback> _playing = new();
+    private readonly Dictionary<ulong, (string Map, string Name)> _recent = new();
     public bool IsRecording => _capture != null;
 
     public static bool NativeReady()
@@ -118,6 +119,7 @@ internal sealed class ScenarioRecordings(string directory)
         }
         // Keep the copied track on an I/O failure so the owner can retry recordstop.
         capture.PendingSave.Save(PathFor(capture.Map, capture.Name), capture.Map);
+        RememberSaved(capture.Owner.SteamId, capture.Map, capture.Name);
         _capture = null;
         return capture.Name;
     }
@@ -191,7 +193,26 @@ internal sealed class ScenarioRecordings(string directory)
         return ScenarioTrack.Read(path, map);
     }
 
-    public ScenarioPoint GetStart(string map, string name) => Load(map, name).Start;
+    public string RecentRecording(CCSPlayerController player, string map)
+    {
+        if (OwnedBy(player)) throw new InvalidOperationException("Finish your take with .sc recordstop before using .sc replay.");
+        if (_recent.TryGetValue(player.SteamID, out var saved) && saved.Map == map) return saved.Name;
+        throw new InvalidOperationException("Use .sc replay <recording> for a saved take, or record a new one with .sc record <name>.");
+    }
+
+    private void RememberSaved(ulong owner, string map, string name)
+    {
+        var saved = (map, name);
+        foreach (var previous in _recent.Where(entry => entry.Value == saved).Select(entry => entry.Key).ToArray())
+            _recent.Remove(previous);
+        _recent[owner] = saved;
+    }
+
+    public void ResetMap()
+    {
+        _recent.Clear();
+        Cancel();
+    }
 
     public string ImportBotReplay(CCSPlayerController player, string map, string name)
     {
@@ -203,6 +224,7 @@ internal sealed class ScenarioRecordings(string directory)
             throw new InvalidOperationException("BotReplay has no completed recording for this map. Use .botrec and .botstop first.");
 
         ScenarioTrack.FromBotReplay(data.Item1, data.Item2, data.Item3, data.Item4).Save(PathFor(map, name), map);
+        RememberSaved(player.SteamID, map, name);
         return name;
     }
 

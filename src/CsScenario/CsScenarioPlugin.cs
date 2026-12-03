@@ -12,6 +12,11 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private const string Permission = "@css/root";
     private const PlayerButtons Directions = PlayerButtons.Forward | PlayerButtons.Back |
         PlayerButtons.Moveleft | PlayerButtons.Moveright;
+    private static readonly HashSet<string> UtilityEntities = new(StringComparer.Ordinal)
+    {
+        "flashbang_projectile", "hegrenade_projectile", "smokegrenade_projectile", "decoy_projectile",
+        "molotov_projectile", "incgrenade_projectile", "inferno"
+    };
 
     private readonly ScenarioBots _bots = new();
     private readonly Dictionary<ulong, string> _last = new();
@@ -21,7 +26,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private bool _restoreBuddha;
 
     public override string ModuleName => "CsScenario";
-    public override string ModuleVersion => "0.1.1";
+    public override string ModuleVersion => "0.1.3";
     public override string ModuleAuthor => "CsScenario contributors";
     public override string ModuleDescription => "Author and run single-player, map-specific bot encounters in practice.";
 
@@ -29,10 +34,12 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     {
         var data = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "..", "configs", "plugins", "CsScenario"));
         _catalog = new ScenarioCatalog(Path.Combine(data, "scenarios"));
+        _playlists = new ScenarioPlaylistCatalog(Path.Combine(data, "playlists"), _catalog);
         _recordings = new ScenarioRecordings(Path.Combine(data, "recordings"));
 
-        AddCommand("css_scenario", "Manage practice scenarios", (player, command) =>
-            Execute(player, Enumerable.Range(1, command.ArgCount - 1).Select(command.GetArg).ToArray()));
+        foreach (var name in new[] { "css_sc", "css_scenario" })
+            AddCommand(name, "Manage practice scenarios", (player, command) =>
+                Execute(player, Enumerable.Range(1, command.ArgCount - 1).Select(command.GetArg).ToArray()));
         AddCommandListener("say", OnChat);
         AddCommandListener("say_team", OnChat);
         RegisterListener<Listeners.OnTick>(Tick);
@@ -56,7 +63,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         TryCleanup(_bots.Unload);
     }
 
-    private void Start(CCSPlayerController owner, ScenarioDefinition definition)
+    private void Start(CCSPlayerController owner, ScenarioDefinition definition, PlaylistProgress? progress = null)
     {
         if (owner.TeamNum is not (2 or 3)) throw new InvalidOperationException("Join T or CT first.");
         if (HasOtherPlayer(owner)) throw new InvalidOperationException("Move other human players to spectators first.");
@@ -65,9 +72,14 @@ public sealed partial class CsScenarioPlugin : BasePlugin
 
         var tracks = definition.Bots.Select(bot => bot.Replay).OfType<string>().Distinct(StringComparer.Ordinal)
             .ToDictionary(name => name, name => _recordings.Load(definition.Map, name), StringComparer.Ordinal);
-        var bots = definition.Bots.Select(bot => bot.Replay is { } replay
-            ? bot with { Start = tracks[replay].Start }
-            : bot).ToArray();
+        var bots = definition.Bots.Select(bot =>
+        {
+            if (bot.Replay is not { } replay) return bot;
+            var track = tracks[replay];
+            if (bot.Weapon == ScenarioBot.RecordedLoadout)
+                ScenarioReplayLoadout.ForTrack(track, owner.TeamNum == (byte)CsTeam.CounterTerrorist);
+            return bot with { Start = track.Start };
+        }).ToArray();
 
         CloseAttempt();
         var now = Server.TickedTime;
@@ -84,7 +96,8 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         }
 
         _last[owner.SteamID] = definition.Id;
-        Say(owner, $"Setting up '{definition.Id}'…");
+        GetPlaylistEditor(owner.SteamID, definition.Map).LastScenario = definition.Id;
+        Say(owner, progress == null ? $"Setting up '{definition.Id}'…" : $"{progress.Position} · Setting up '{definition.Id}'…");
     }
 
     private void Tick()
@@ -147,7 +160,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
 
         if (!IsAlive(owner) || owner.PlayerPawn.Value?.Handle != attempt.PlayerPawn)
         {
-            Finish(owner, attempt.Phase == Phase.Live ? "You died. Use .scenario retry or .scenario next." : "Player respawned before the start.");
+            Finish(owner, attempt.Phase == Phase.Live ? "You died. Use .sc retry or .sc next." : "Player respawned before the start.");
             return;
         }
 
@@ -155,9 +168,13 @@ public sealed partial class CsScenarioPlugin : BasePlugin
             if (!attempt.Eliminated.Contains(spec.Id) && _bots.Find(spec.Id) is not { IsValid: true })
                 throw new InvalidOperationException($"Bot '{spec.Id}' left the scenario.");
 
-        if (attempt.Phase == Phase.Waiting) KeepAtStart(owner.PlayerPawn.Value!, attempt.Definition.PlayerStart);
+        var pawn = owner.PlayerPawn.Value!;
+        if (attempt.Phase == Phase.Countdown &&
+            (pawn.MoveType != MoveType_t.MOVETYPE_NONE || pawn.ActualMoveType != MoveType_t.MOVETYPE_NONE))
+            throw new InvalidOperationException("The player's movement mode changed during the countdown.");
+        if (attempt.Phase is Phase.Waiting or Phase.Countdown) KeepAtStart(pawn, attempt.Definition.PlayerStart);
         if (attempt.Phase == Phase.Countdown && now >= attempt.LiveAt)
-            GoLive(attempt, owner, now);
+            GoLive(attempt, owner, pawn, now);
         else
             _bots.TickBehavior(owner, attempt.Phase == Phase.Live);
 
@@ -173,10 +190,10 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         if (ConVar.Find("buddha")?.GetPrimitiveValue<bool>() != false)
             Finish(owner, "Session ended because the server damage settings changed.");
         else if (now - attempt.LiveAt >= attempt.Definition.TimeLimit)
-            Finish(owner, "Time expired. Use .scenario retry or .scenario next.");
+            Finish(owner, "Time expired. Use .sc retry or .sc next.");
     }
 
-    private static void Arm(Attempt attempt, CCSPlayerController owner)
+    private void Arm(Attempt attempt, CCSPlayerController owner)
     {
         var pawn = owner.PlayerPawn.Value!;
         if (attempt.Definition.PlayerWeapon != "keep")
@@ -190,8 +207,10 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         Utilities.SetStateChanged(pawn, "CBaseEntity", "m_iHealth");
         PlaceAtStart(pawn, attempt.Definition.PlayerStart);
         attempt.PlayerPawn = pawn.Handle;
+        attempt.EnableInfiniteAmmo();
+        ClearUtility(attempt, pawn);
         attempt.Phase = Phase.Waiting;
-        Say(owner, "Ready. Press a movement key to start the one-second countdown.");
+        Say(owner, "Ready. Press a movement key to start the countdown. Movement unlocks at Go!");
     }
 
     private static void PlaceAtStart(CCSPlayerPawn pawn, ScenarioPoint start) =>
@@ -200,13 +219,23 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private void OnButtons(CCSPlayerController player, PlayerButtons pressed, PlayerButtons released)
     {
         if ((pressed & Directions) == 0 || _attempt is not { Phase: Phase.Waiting, Result: null } attempt ||
-            !attempt.IsOwner(player) || player.PlayerPawn.Value is not { IsValid: true } pawn ||
-            pawn.Handle != attempt.PlayerPawn) return;
+            !attempt.IsOwner(player) || player.PlayerPawn.Value is not { IsValid: true, LifeState: 0 } pawn ||
+            pawn.Handle != attempt.PlayerPawn || player.TeamNum != attempt.Team || !ScenarioBots.InPractice() ||
+            !AdminManager.PlayerHasPermissions(player, Permission) || HasOtherPlayer(player)) return;
 
-        KeepAtStart(pawn, attempt.Definition.PlayerStart);
         attempt.LiveAt = Server.TickedTime + 1;
         attempt.Phase = Phase.Countdown;
-        player.PrintToCenter("1 second");
+        try
+        {
+            attempt.FreezeMovement(pawn);
+            pawn.Teleport(attempt.Definition.PlayerStart.ToOrigin(), null, new Vector(0, 0, 0));
+            player.PrintToCenter("1 second to Go!");
+        }
+        catch (Exception ex)
+        {
+            Log(ex);
+            Finish(player, $"Session ended. {ex.Message}");
+        }
     }
 
     private static void KeepAtStart(CCSPlayerPawn pawn, ScenarioPoint start)
@@ -216,8 +245,32 @@ public sealed partial class CsScenarioPlugin : BasePlugin
             pawn.Teleport(start.ToOrigin(), null, new Vector(0, 0, 0));
     }
 
-    private void GoLive(Attempt attempt, CCSPlayerController owner, double now)
+    private void ClearUtility(Attempt attempt, CCSPlayerPawn trainee)
     {
+        var bots = attempt.Bots.Select(spec => _bots.RequireStagedPawn(spec.Id)).ToArray();
+        ClearFlash(trainee);
+        foreach (var pawn in bots) ClearFlash(pawn);
+
+        var grenades = Utilities.GetAllEntities()
+            .Where(entity => entity.IsValid && UtilityEntities.Contains(entity.DesignerName))
+            .Select(entity => new CHandle<CBaseEntity>(entity.EntityHandle.Raw))
+            .ToArray();
+        foreach (var grenade in grenades)
+            if (grenade.Value is { IsValid: true } entity && UtilityEntities.Contains(entity.DesignerName)) entity.Remove();
+    }
+
+    private static void ClearFlash(CCSPlayerPawn pawn)
+    {
+        var now = Server.CurrentTime;
+        if (pawn.BlindUntilTime > now) pawn.BlindUntilTime = now;
+        if (pawn.FlashDuration <= 0) return;
+        pawn.FlashDuration = 0;
+        Utilities.SetStateChanged(pawn, "CCSPlayerPawnBase", "m_flFlashDuration");
+    }
+
+    private void GoLive(Attempt attempt, CCSPlayerController owner, CCSPlayerPawn pawn, double now)
+    {
+        ClearUtility(attempt, pawn);
         var buddha = ConVar.Find("buddha") ?? throw new InvalidOperationException("Server damage settings are unavailable.");
         if (buddha.GetPrimitiveValue<bool>())
         {
@@ -235,6 +288,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
             attempt.Playing.Add(spec.Id);
         }
 
+        attempt.ReleaseMovement();
         attempt.LiveAt = now;
         attempt.Phase = Phase.Live;
         owner.PrintToCenter("Go!");
@@ -271,7 +325,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
 
         if (attempt.IsOwner(victim))
         {
-            attempt.Result = "You died. Use .scenario retry or .scenario next.";
+            attempt.Result = "You died. Use .sc retry or .sc next.";
             return HookResult.Continue;
         }
 
@@ -281,9 +335,9 @@ public sealed partial class CsScenarioPlugin : BasePlugin
             if (attempt.Playing.Remove(spec.Id)) TryCleanup(() => _recordings.Stop(victim));
             _bots.MarkEliminated(spec.Id);
             if (spec.Objective && (gameEvent.Attacker is not { } killer || !attempt.IsOwner(killer)))
-                attempt.Result = $"Target '{spec.Id}' died without being eliminated by you. Use .scenario retry.";
+                attempt.Result = $"Target '{spec.Id}' died without being eliminated by you. Use .sc retry.";
             else if (attempt.Bots.All(bot => !bot.Objective || attempt.Eliminated.Contains(bot.Id)))
-                attempt.Result = $"Cleared in {Math.Max(0, Server.TickedTime - attempt.LiveAt):F2}s. Use .scenario retry or .scenario next.";
+                attempt.Result = $"Cleared in {Math.Max(0, Server.TickedTime - attempt.LiveAt):F2}s. Use .sc retry or .sc next.";
             break;
         }
         return HookResult.Continue;
@@ -297,8 +351,14 @@ public sealed partial class CsScenarioPlugin : BasePlugin
 
     private void CloseAttempt()
     {
-        if (_attempt == null && !_restoreBuddha) return;
+        var attempt = _attempt;
+        if (attempt == null && !_restoreBuddha) return;
         _attempt = null;
+        if (attempt != null)
+        {
+            TryCleanup(attempt.ReleaseMovement);
+            TryCleanup(attempt.RestoreInfiniteAmmo);
+        }
         TryCleanup(_recordings.StopAll);
         TryCleanup(_bots.Clear);
         if (_restoreBuddha)
@@ -315,9 +375,11 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private void ResetMap()
     {
         CloseAttempt();
-        TryCleanup(_recordings.Cancel);
+        TryCleanup(_recordings.ResetMap);
         TryCleanup(_bots.ResetMap);
         _last.Clear();
+        _playlistProgress.Clear();
+        _playlistEditors.Clear();
         _drafts.Clear();
     }
 
@@ -340,9 +402,13 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private sealed class Attempt(CCSPlayerController owner, ScenarioDefinition definition, ScenarioBot[] bots,
         IReadOnlyDictionary<string, ScenarioTrack> tracks, double now)
     {
+        private const string InfiniteAmmoCvar = "sv_infinite_ammo";
+        private const int ScenarioAmmoMode = 2;
         private readonly int _slot = owner.Slot;
         private readonly nint _handle = owner.Handle;
         private readonly ulong _steamId = owner.SteamID;
+        private (uint Pawn, MoveType_t MoveType, MoveType_t ActualMoveType)? _movementBeforeCountdown;
+        private int? _previousInfiniteAmmo;
 
         public int Team { get; } = owner.TeamNum;
         public ScenarioDefinition Definition { get; } = definition;
@@ -358,6 +424,48 @@ public sealed partial class CsScenarioPlugin : BasePlugin
 
         public bool IsOwner(CCSPlayerController player) => player is { IsValid: true, IsBot: false } &&
             player.Slot == _slot && player.Handle == _handle && player.SteamID == _steamId;
+
+        public void EnableInfiniteAmmo()
+        {
+            var ammo = ConVar<int>.Find(InfiniteAmmoCvar) ??
+                throw new InvalidOperationException("The server's infinite ammo setting is unavailable.");
+            int previous = ammo.Value;
+            if (previous == ScenarioAmmoMode) return;
+
+            _previousInfiniteAmmo = previous;
+            ammo.Value = ScenarioAmmoMode;
+            if (ammo.Value != ScenarioAmmoMode) throw new InvalidOperationException("Could not set sv_infinite_ammo to 2.");
+        }
+
+        public void RestoreInfiniteAmmo()
+        {
+            if (_previousInfiniteAmmo is not { } previous) return;
+            _previousInfiniteAmmo = null;
+            if (ScenarioBots.InPractice() && ConVar<int>.Find(InfiniteAmmoCvar) is { Value: ScenarioAmmoMode } ammo)
+                ammo.Value = previous;
+        }
+
+        public void FreezeMovement(CCSPlayerPawn pawn)
+        {
+            _movementBeforeCountdown = (pawn.EntityHandle.Raw, pawn.MoveType, pawn.ActualMoveType);
+            pawn.MoveType = MoveType_t.MOVETYPE_NONE;
+            pawn.ActualMoveType = MoveType_t.MOVETYPE_NONE;
+            Utilities.SetStateChanged(pawn, "CBaseEntity", "m_MoveType");
+        }
+
+        public void ReleaseMovement()
+        {
+            if (_movementBeforeCountdown is not { } movement) return;
+            _movementBeforeCountdown = null;
+            if (Owner()?.PlayerPawn.Value is not { IsValid: true } pawn || pawn.EntityHandle.Raw != movement.Pawn) return;
+
+            if (pawn.ActualMoveType == MoveType_t.MOVETYPE_NONE) pawn.ActualMoveType = movement.ActualMoveType;
+            if (pawn.MoveType == MoveType_t.MOVETYPE_NONE)
+            {
+                pawn.MoveType = movement.MoveType;
+                Utilities.SetStateChanged(pawn, "CBaseEntity", "m_MoveType");
+            }
+        }
 
         public CCSPlayerController? Owner()
         {

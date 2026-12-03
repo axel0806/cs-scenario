@@ -30,7 +30,10 @@ internal sealed record ScenarioPoint(float X, float Y, float Z, float Pitch, flo
 }
 
 internal sealed record ScenarioBot(
-    string Id, ScenarioPoint Start, BotBehavior Behavior, bool Crouch, bool Objective, string Weapon, string? Replay = null);
+    string Id, ScenarioPoint Start, BotBehavior Behavior, bool Crouch, bool Objective, string Weapon, string? Replay = null)
+{
+    internal const string RecordedLoadout = "recorded";
+}
 
 internal sealed record ScenarioDefinition(
     string Id, string Map, ScenarioPoint PlayerStart, List<ScenarioBot> Bots, string PlayerWeapon = "keep", int TimeLimit = 30)
@@ -58,7 +61,7 @@ internal sealed record ScenarioDefinition(
                 throw new InvalidDataException("Bot IDs must be valid and unique within the scenario.");
             if (bot.Start is null) throw new InvalidDataException($"Bot '{bot.Id}' needs a starting point.");
             bot.Start.Validate();
-            if (bot.Weapon is null || bot.Weapon != ScenarioNames.Weapon(bot.Weapon, "none"))
+            if (bot.Weapon is null || bot.Weapon != ScenarioNames.BotWeapon(bot.Weapon, bot.Behavior))
                 throw new InvalidDataException($"Bot '{bot.Id}' has an invalid weapon.");
             if (!Enum.IsDefined(bot.Behavior) || (bot.Behavior == BotBehavior.Replay) != !string.IsNullOrWhiteSpace(bot.Replay))
                 throw new InvalidDataException($"Bot '{bot.Id}' needs a valid behavior and a recording only for replay.");
@@ -89,6 +92,10 @@ internal static class ScenarioNames
             throw new ArgumentException($"Use a weapon classname such as weapon_ak47 or '{sentinel}'.");
         return weapon;
     }
+
+    public static string BotWeapon(string value, BotBehavior behavior) =>
+        behavior == BotBehavior.Replay && value.Equals(ScenarioBot.RecordedLoadout, StringComparison.OrdinalIgnoreCase)
+            ? ScenarioBot.RecordedLoadout : Weapon(value, "none");
 
     public static string MapDirectory(string map)
     {

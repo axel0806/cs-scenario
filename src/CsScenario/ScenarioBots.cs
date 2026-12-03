@@ -146,11 +146,28 @@ internal sealed class ScenarioBots
     public CCSPlayerController? Find(string id) =>
         actors.TryGetValue(id, out var actor) && !actor.Eliminated ? actor.Resolve() : null;
 
+    public CCSPlayerPawn RequireStagedPawn(string id) =>
+        actors.TryGetValue(id, out var actor) && !actor.Eliminated
+            ? actor.RequirePawn().PlayerPawn.Value!
+            : throw new InvalidOperationException($"Scenario bot '{id}' is missing.");
+
     private static void Equip(Actor actor, ScenarioTrack? track)
     {
         var spec = actor.Request.Spec;
         actor.RequirePawn().RemoveWeapons();
+        actor.RequirePawn().GiveNamedItem("item_assaultsuit");
+        var pawn = actor.RequirePawn().PlayerPawn.Value!;
+        if (pawn.ArmorValue < 100 || pawn.ItemServices?.As<CCSPlayer_ItemServices>().HasHelmet != true)
+            throw new InvalidOperationException($"Could not give full kevlar and a helmet to '{spec.Id}'.");
+
         if (spec.Weapon == "none") return;
+        bool terrorist = actor.Team == (byte)CsTeam.Terrorist;
+        if (spec.Weapon == ScenarioBot.RecordedLoadout)
+        {
+            foreach (var item in ScenarioReplayLoadout.ForTrack(track!, terrorist)) GiveWeapon(actor, item);
+            return;
+        }
+
         var weapon = GiveWeapon(actor, spec.Weapon);
         if (spec.Behavior == BotBehavior.Defender && (weapon.Clip1 <= 0 ||
                 weapon.VData?.GearSlot is not (gear_slot_t.GEAR_SLOT_RIFLE or gear_slot_t.GEAR_SLOT_PISTOL)))
@@ -161,7 +178,6 @@ internal sealed class ScenarioBots
         if (weapon.VData?.GearSlot == gear_slot_t.GEAR_SLOT_KNIFE && def != 31) def = BotController.KnifeDef;
         if (track != null)
         {
-            bool terrorist = actor.Team == (byte)CsTeam.Terrorist;
             var configuredEquipment = ScenarioTrack.ReplayEquipmentName(def, terrorist);
             foreach (var item in track.RecordedEquipment(terrorist))
                 if (item != configuredEquipment) GiveWeapon(actor, item);
