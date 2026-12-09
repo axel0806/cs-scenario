@@ -38,6 +38,7 @@ internal sealed record ScenarioBot(
 internal sealed record ScenarioDefinition(
     string Id, string Map, ScenarioPoint PlayerStart, List<ScenarioBot> Bots, string PlayerWeapon = "keep", int TimeLimit = 30)
 {
+    internal const string DefaultPlayerLoadout = "default";
     public const int MaxBots = 8;
     public const int MaxTimeLimit = 300;
 
@@ -47,7 +48,7 @@ internal sealed record ScenarioDefinition(
         if (string.IsNullOrWhiteSpace(Map)) throw new InvalidDataException("A scenario needs a map.");
         if (PlayerStart == null) throw new InvalidDataException("Set the player's starting point first.");
         PlayerStart.Validate();
-        if (PlayerWeapon is null || PlayerWeapon != ScenarioNames.Weapon(PlayerWeapon, "keep"))
+        if (PlayerWeapon is null || (PlayerWeapon != DefaultPlayerLoadout && PlayerWeapon != ScenarioNames.Weapon(PlayerWeapon, "keep")))
             throw new InvalidDataException("Invalid trainee weapon.");
         if (TimeLimit is < 1 or > MaxTimeLimit) throw new InvalidDataException($"The time limit must be 1–{MaxTimeLimit} seconds.");
         if (Bots is null || Bots.Count is < 1 or > MaxBots)

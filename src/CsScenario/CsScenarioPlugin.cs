@@ -26,7 +26,7 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private bool _restoreBuddha;
 
     public override string ModuleName => "CsScenario";
-    public override string ModuleVersion => "0.1.3";
+    public override string ModuleVersion => "0.1.4";
     public override string ModuleAuthor => "CsScenario contributors";
     public override string ModuleDescription => "Author and run single-player, map-specific bot encounters in practice.";
 
@@ -196,11 +196,17 @@ public sealed partial class CsScenarioPlugin : BasePlugin
     private void Arm(Attempt attempt, CCSPlayerController owner)
     {
         var pawn = owner.PlayerPawn.Value!;
-        if (attempt.Definition.PlayerWeapon != "keep")
+        var weapon = attempt.Definition.PlayerWeapon;
+        if (weapon != "keep")
         {
             owner.RemoveWeapons();
-            if (owner.GiveNamedItem(attempt.Definition.PlayerWeapon) == nint.Zero)
-                throw new InvalidOperationException($"Could not equip '{attempt.Definition.PlayerWeapon}'.");
+            if (weapon == ScenarioDefinition.DefaultPlayerLoadout)
+            {
+                bool terrorist = attempt.Team == (int)CsTeam.Terrorist;
+                GiveTraineeWeapon(owner, terrorist ? "weapon_knife_t" : "weapon_knife");
+                GiveTraineeWeapon(owner, terrorist ? "weapon_glock" : "weapon_usp_silencer");
+            }
+            else GiveTraineeWeapon(owner, weapon);
         }
 
         pawn.Health = pawn.MaxHealth;
@@ -211,6 +217,12 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         ClearUtility(attempt, pawn);
         attempt.Phase = Phase.Waiting;
         Say(owner, "Ready. Press a movement key to start the countdown. Movement unlocks at Go!");
+    }
+
+    private static void GiveTraineeWeapon(CCSPlayerController owner, string weapon)
+    {
+        if (owner.GiveNamedItem(weapon) == nint.Zero)
+            throw new InvalidOperationException($"Could not equip '{weapon}'.");
     }
 
     private static void PlaceAtStart(CCSPlayerPawn pawn, ScenarioPoint start) =>

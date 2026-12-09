@@ -16,6 +16,8 @@ To move the defender later, use `.sc edit corner-peek`, walk to the new location
 
 Each attempt clears grenade projectiles, smokes and fire across the practice map when the drill arms and again at **Go!**. It also clears flash effects on the trainee and staged scenario bots. Players and replay bots keep their staged loadouts.
 
+New scenarios equip the trainee with a knife and a Glock on T or a USP-S on CT. Use `.sc weapon ak47` to choose a single weapon, `.sc weapon keep` to use your current inventory or `.sc weapon default` to restore the team loadout. Previously saved scenarios retain their weapon setting.
+
 An armed attempt sets `sv_infinite_ammo 2` for unlimited reserve ammo with normal reloads. When the attempt ends in practice, the plugin restores the previous value if the setting still matches what it applied.
 
 ## Playlists
@@ -36,6 +38,8 @@ An armed attempt sets `sv_infinite_ammo 2` for unlimited reserve ammo with norma
 
 Playlist edits save immediately. Use `.sc run` again to start the selected playlist with its edited order. You can also give scenario names after a new playlist’s name to save a list in one command. `.sc save` saves the scenario draft. Starting a standalone drill with `.sc play peek` returns `.sc next` to alphabetical order.
 
+Deleting a scenario removes all its entries from the current map's saved playlists. An emptied playlist is still available for `.sc add`. If your current playlist entry is deleted, use `.sc run` or `.sc play @warmup` to start the updated playlist.
+
 ## Commands
 
 Use `.sc` in chat or `css_sc` in the client console before each action. The `.scenario` and `css_scenario` prefixes also work. Weapon arguments accept both `ak47` and `weapon_ak47`. Choose short IDs such as `corner-peek` or `boost_base`. Scenario and bot IDs allow up to 48 letters, digits, hyphens or underscores and must start with a letter or digit. A saved drill holds one to eight bots with unique IDs.
@@ -45,7 +49,7 @@ Use `.sc` in chat or `css_sc` in the client console before each action. The `.sc
 | `new <id>` | Start a draft for the current map and capture your start. |
 | `edit <id>` | Load a saved scenario for editing. Each admin has a separate draft. |
 | `player` | Replace the draft's trainee start with your current origin and facing. |
-| `weapon <weapon_name\|keep>` | Select the trainee weapon, e.g. `weapon_m4a1`. The default `keep` uses the available loadout. |
+| `weapon <weapon_name\|default\|keep>` | Equip a single weapon, the team knife and sidearm, or the trainee's current inventory. |
 | `limit <seconds>` | Set the live attempt limit from 1 to 300 seconds. Defaults to 30. |
 | `target <id> [stand\|crouch]` | Place an unarmed objective at your position and facing. Defaults to standing. |
 | `defender <id> [weapon] [stand\|crouch]` | Place a stationary armed objective at your position and facing. Defaults to standing with an AK-47. |
@@ -55,6 +59,7 @@ Use `.sc` in chat or `css_sc` in the client console before each action. The `.sc
 | `bot <id> <passive\|defender\|replay> <stand\|crouch> <target\|support> <weapon_name\|none\|recorded> [recording]` | Set every bot option. Passive bots and defenders use your position and facing. Replay bots use the take's start and accept `recorded` for automatic gear. A manually armed replay carries its recorded knife and grenade types alongside the configured weapon. |
 | `remove <bot-id>` | Remove the named bot from the draft. |
 | `save` | Validate the draft and persist it for this map. Include at least one target. |
+| `delete <scenario-id>` | Permanently delete a saved scenario on this map, close drafts editing it and remove its playlist entries. If it is running, its owner can delete it to stop the attempt. |
 | `list` | List this map's saved scenarios. |
 | `play [id\|@playlist]` | Start a saved scenario or the first entry in a playlist. Omitting the ID chooses a random scenario on the current map. |
 | `retry` | Restage the current playlist entry or most recent drill. |
@@ -115,9 +120,13 @@ Use the same installable ZIP layout as BotReplay and RoundSummary. [BotReplay v1
 
 Use `.sc save` to write the draft to `game/csgo/addons/counterstrikesharp/configs/plugins/CsScenario/scenarios/<map>/<id>.json`. For example, `dust2-nest` on Dust2 is saved as `scenarios/de_dust2/dust2-nest.json` under that plugin's config directory. Saved scenarios persist across map changes and server restarts. Map names containing paths use a hashed directory name. Named recordings live in the sibling `recordings/<map>/<name>.csrec` tree. Recording names follow the same rules as scenario IDs. Capture attempts to save automatically at two minutes, and each map can hold up to 128 named recordings. Saving over a recording name updates the route used by drills that reference it. Back up the entire `configs/plugins/CsScenario/` directory to keep scenarios and their referenced recordings together.
 
+Use `.sc delete dust2-nest` in chat or `css_sc delete dust2-nest` in the client console with `@css/root` in MatchZy practice. When the command reports success, `.sc list` reflects the deletion immediately and any associated bot recordings remain available for other drills.
+
 Save bots with explicit weapons for scenarios you need to open with CsScenario v0.1.1. Automatic loadouts store `recorded` as the bot weapon and use the existing recording file.
 
 Playlists live in the sibling `playlists/<map>/<name>.json` tree. They reference saved scenario IDs and survive server restarts. A map can hold up to 128 playlists, each with up to 64 entries.
+
+Before reverting to v0.1.3, save a named weapon or `keep` for scenarios using the `default` loadout, and refill playlists emptied by scenario deletion. Those values require v0.1.4 or later.
 
 In the reference Compose stack, the `cs2` service stores the game in the `cs2-data` volume. The managed entrypoint overlays the Metamod, CounterStrikeSharp, MatchZy and BotReplay packages on restart. A separate `plugins/CsScenario/` directory survives that overlay. The stack's config backup includes the `configs/` tree. Keep the matching plugin build separately so you can restore it alongside the data after replacing a volume.
 

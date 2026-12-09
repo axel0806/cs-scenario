@@ -28,9 +28,12 @@ public sealed partial class CsScenarioPlugin
         {
             var playlist = _playlists.Exists(map, id) ? _playlists.Load(map, id) : null;
             editor.Select(id, newPlaylist: playlist == null);
-            Say(player, playlist == null
-                ? $"Selected new playlist @{id}. Its first addition saves it."
-                : $"Selected @{id} with {playlist.Scenarios.Length} entries. Use .sc run to start.");
+            Say(player, playlist?.Scenarios.Length switch
+            {
+                null => $"Selected new playlist @{id}. Its first addition saves it.",
+                0 => $"Selected empty playlist @{id}. Use .sc add <scenario> to add a drill.",
+                var count => $"Selected @{id} with {count} entries. Use .sc run to start."
+            });
             Say(player, editor.LastScenario is { } recent ? $".sc add adds '{recent}'." : "Use .sc add <scenario> to add a saved drill.");
             if (playlist != null)
                 foreach (var group in playlist.Scenarios.Select((scenario, index) => $"{index + 1}. {scenario}").Chunk(4))
@@ -108,7 +111,10 @@ public sealed partial class CsScenarioPlugin
         PlaylistProgress? progress = null;
         if (verb == "play" && selection?.StartsWith('@') == true)
         {
-            progress = new PlaylistProgress(_playlists.Load(map, PlaylistId(selection)));
+            var playlist = _playlists.Load(map, PlaylistId(selection));
+            if (playlist.Scenarios.Length == 0)
+                throw new InvalidOperationException($"@{playlist.Id} has no entries. Use .sc add @{playlist.Id} <scenario> first.");
+            progress = new PlaylistProgress(playlist);
             GetPlaylistEditor(player.SteamID, map).MarkSaved(progress.Playlist.Id);
         }
         else if (verb != "play" && _playlistProgress.TryGetValue(player.SteamID, out var current) &&
@@ -131,6 +137,26 @@ public sealed partial class CsScenarioPlugin
 
         Start(player, definition, progress);
         _playlistProgress[player.SteamID] = progress;
+    }
+
+    private void ForgetDeletedPlaylistScenario(string map, string id)
+    {
+        foreach (var editor in _playlistEditors.Values)
+            if (editor.LastScenario == id && string.Equals(editor.Map, map, StringComparison.OrdinalIgnoreCase))
+                editor.LastScenario = null;
+
+        foreach (var (steamId, progress) in _playlistProgress.ToArray())
+        {
+            var playlist = progress.Playlist;
+            if (!string.Equals(playlist.Map, map, StringComparison.OrdinalIgnoreCase) || !playlist.Scenarios.Contains(id)) continue;
+            if (progress.Scenario == id)
+                _playlistProgress.Remove(steamId);
+            else
+            {
+                int removedBefore = playlist.Scenarios.Take(progress.Index).Count(entry => entry == id);
+                _playlistProgress[steamId] = new PlaylistProgress(playlist.WithoutScenario(id), progress.Index - removedBefore);
+            }
+        }
     }
 
     private static string PlaylistId(string value) => ScenarioNames.Id(value.StartsWith('@') ? value[1..] : value);
