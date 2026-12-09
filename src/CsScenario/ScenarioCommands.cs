@@ -79,7 +79,8 @@ public sealed partial class CsScenarioPlugin
                 RequireLength(args, 2, 2, "new <id>");
                 var id = ScenarioNames.Id(args[1]);
                 if (_catalog.List(map).Contains(id)) throw new InvalidOperationException($"'{id}' already exists. Use .sc edit {id}.");
-                _drafts[player.SteamID] = new Draft(new ScenarioDefinition(id, map, ScenarioPoint.Capture(player), []), false);
+                _drafts[player.SteamID] = new Draft(new ScenarioDefinition(id, map, ScenarioPoint.Capture(player), [],
+                    ScenarioDefinition.DefaultPlayerLoadout), false);
                 Say(player, $"Draft '{id}' created with your current position and facing.");
                 break;
             }
@@ -130,8 +131,9 @@ public sealed partial class CsScenarioPlugin
             }
             case "weapon":
             {
-                RequireLength(args, 2, 2, "weapon <weapon_name|keep>");
-                var weapon = WeaponArgument(args[1], "keep");
+                RequireLength(args, 2, 2, "weapon <weapon_name|default|keep>");
+                var weapon = args[1].Equals(ScenarioDefinition.DefaultPlayerLoadout, StringComparison.OrdinalIgnoreCase)
+                    ? ScenarioDefinition.DefaultPlayerLoadout : WeaponArgument(args[1], "keep");
                 var draft = GetDraft(player);
                 draft.Definition = draft.Definition with { PlayerWeapon = weapon };
                 Say(player, $"Trainee weapon set to '{weapon}'.");
@@ -158,6 +160,10 @@ public sealed partial class CsScenarioPlugin
                 Say(player, $"Saved '{draft.Definition.Id}'.");
                 break;
             }
+            case "delete":
+                RequireLength(args, 2, 2, "delete <scenario-id>");
+                DeleteScenario(player, map, ScenarioNames.Id(args[1]));
+                break;
             case "list":
             {
                 RequireLength(args, 1, 1, "list");
@@ -204,6 +210,25 @@ public sealed partial class CsScenarioPlugin
             default:
                 throw new ArgumentException("Unknown action. Use .sc help.");
         }
+    }
+
+    private void DeleteScenario(CCSPlayerController player, string map, string id)
+    {
+        bool running = _attempt is { } attempt && attempt.Definition.Id == id &&
+            string.Equals(attempt.Definition.Map, map, StringComparison.OrdinalIgnoreCase);
+        if (running) RequireAttemptOwner(player);
+
+        _playlists.DeleteScenario(map, id);
+        if (running) CloseAttempt();
+
+        foreach (var steamId in _drafts.Where(entry => entry.Value.Overwrite && entry.Value.Definition.Id == id &&
+            string.Equals(entry.Value.Definition.Map, map, StringComparison.OrdinalIgnoreCase)).Select(entry => entry.Key).ToArray())
+            _drafts.Remove(steamId);
+        foreach (var steamId in _last.Where(entry => entry.Value == id).Select(entry => entry.Key).ToArray())
+            _last.Remove(steamId);
+        ForgetDeletedPlaylistScenario(map, id);
+
+        Say(player, $"Deleted scenario '{id}' from {map}.{(running ? " Active attempt stopped." : "")}");
     }
 
     private static string[] ExpandBotPreset(string verb, string[] args, string? recent)
@@ -357,10 +382,13 @@ public sealed partial class CsScenarioPlugin
 
         Say(player, ".sc new <id> | edit <id> | player | save");
         Say(player, ".sc target wide | defender corner | support base | replay");
-        Say(player, ".sc help bot for full bot syntax. Use .sc remove <id> to remove a draft bot.");
+        Say(player, ".sc help bot for full bot syntax. Use .sc remove <bot-id> to remove a draft bot.");
+        Say(player, ".sc delete <scenario-id> permanently deletes a saved scenario and removes it from playlists.");
         Say(player, ".sc list | play [id|@playlist] | retry | next | stop | status");
         Say(player, ".sc playlist <name> | add [scenario] | run | help playlist");
-        Say(player, ".sc limit <seconds> | weapon <weapon|keep> | record <name> | recordstop | recordcancel | import <name>");
+        Say(player, ".sc weapon <weapon|default|keep> | limit <seconds>");
+        Say(player, "New drafts give the trainee a knife and a Glock on T or a USP-S on CT.");
+        Say(player, ".sc record <name> | recordstop | recordcancel | import <name>");
     }
 
     private static bool ParseChoice(string input, string yes, string no) => input.ToLowerInvariant() switch

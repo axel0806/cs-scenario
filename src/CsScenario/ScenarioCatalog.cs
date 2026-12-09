@@ -14,6 +14,10 @@ internal sealed class ScenarioCatalog(string directory)
 
     public string[] List(string map) => ListSavedIds(Path.Combine(directory, ScenarioNames.MapDirectory(map)));
 
+    public bool Exists(string map, string id) => File.Exists(PathFor(map, id));
+
+    public void Delete(string map, string id) => File.Delete(PathFor(map, id));
+
     internal static string[] ListSavedIds(string folder, int? limit = null)
     {
         if (!Directory.Exists(folder)) return [];
