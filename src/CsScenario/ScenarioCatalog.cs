@@ -9,7 +9,11 @@ internal sealed class ScenarioCatalog(string directory)
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter<BotBehavior>(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
+        Converters =
+        {
+            new JsonStringEnumConverter<BotBehavior>(JsonNamingPolicy.CamelCase, allowIntegerValues: false),
+            new JsonStringEnumConverter<PostReplayMode>(JsonNamingPolicy.CamelCase, allowIntegerValues: false)
+        }
     };
 
     public string[] List(string map) => ListSavedIds(Path.Combine(directory, ScenarioNames.MapDirectory(map)));

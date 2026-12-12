@@ -40,21 +40,30 @@ internal sealed class ScenarioRecordings(string directory)
         }
     }
 
-    private sealed class Capture(Actor owner, string map, string name, float deadline, ulong generation)
+    private sealed class Capture(Actor owner, string map, string name, float deadline, ulong generation, bool trim)
     {
         internal readonly Actor Owner = owner;
         internal readonly string Map = map;
         internal readonly string Name = name;
         internal readonly float Deadline = deadline;
         internal readonly ulong Generation = generation;
+        internal readonly bool Trim = trim;
         internal ScenarioTrack? PendingSave;
     }
 
-    private sealed record Playback(Actor Bot, ulong Generation);
+    private sealed record Playback(Actor Bot, ReplayProgress Progress, MovementSnapshot End);
 
     private Capture? _capture;
     private readonly Dictionary<int, Playback> _playing = new();
     private readonly Dictionary<ulong, (string Map, string Name)> _recent = new();
+    private readonly HashSet<ulong> _untrimmed = [];
+    public bool TrimEnabled(ulong owner) => !_untrimmed.Contains(owner);
+
+    public void SetTrim(ulong owner, bool enabled)
+    {
+        if (enabled) _untrimmed.Remove(owner);
+        else _untrimmed.Add(owner);
+    }
     public bool IsRecording => _capture != null;
 
     public static bool NativeReady()
@@ -89,7 +98,7 @@ internal sealed class ScenarioRecordings(string directory)
                 BotController.ResetPawn(owner.Slot);
             throw new InvalidOperationException("BotController rejected recording. Check bc_status.");
         }
-        _capture = new Capture(owner, map, name, now + 120, BotController.PawnGeneration(owner.Slot));
+        _capture = new Capture(owner, map, name, now + 120, BotController.PawnGeneration(owner.Slot), TrimEnabled(owner.SteamId));
     }
 
     public bool OwnedBy(CCSPlayerController player) => _capture?.Owner.Controls(player) == true;
@@ -114,7 +123,11 @@ internal sealed class ScenarioRecordings(string directory)
                 throw new InvalidOperationException("BotController ended or replaced this capture. Start a new recording.");
             }
             if (!BotController.StopRecord(slot)) throw new InvalidOperationException("BotController could not stop the capture.");
-            try { capture.PendingSave = ScenarioTrack.CaptureStopped(slot); }
+            try
+            {
+                var track = ScenarioTrack.CaptureStopped(slot);
+                capture.PendingSave = capture.Trim ? track.TrimIdle() : track;
+            }
             catch { _capture = null; throw; }
         }
         // Keep the copied track on an I/O failure so the owner can retry recordstop.
@@ -173,15 +186,6 @@ internal sealed class ScenarioRecordings(string directory)
                 }
             }
         }
-
-        foreach (var (slot, playback) in _playing)
-        {
-            var bot = playback.Bot.Resolve();
-            if (bot == null || playback.Generation != BotController.PawnGeneration(slot) || !BotController.IsReplaying(slot))
-                _playing.Remove(slot);
-            else if (!inPractice || bot.PlayerPawn.Value is not { IsValid: true, LifeState: 0 })
-                Stop(bot);
-        }
     }
 
     public ScenarioTrack Load(string map, string name)
@@ -210,6 +214,7 @@ internal sealed class ScenarioRecordings(string directory)
 
     public void ResetMap()
     {
+        _untrimmed.Clear();
         _recent.Clear();
         Cancel();
     }
@@ -246,18 +251,29 @@ internal sealed class ScenarioRecordings(string directory)
                 BotController.ResetPawn(slot);
             throw new InvalidOperationException("BotController rejected this recording or pawn. Check bc_status and the server log.");
         }
-        _playing[slot] = new Playback(actor, BotController.PawnGeneration(slot));
+        var progress = new ReplayProgress(BotController.PawnGeneration(slot), track.Ticks.Length);
+        _playing[slot] = new Playback(actor, progress, track.Ticks[^1].Post);
+        progress.Finished(progress.Generation, BotController.ReplayCursor(slot), false);
     }
 
-    public bool IsPlaying(CCSPlayerController bot) =>
-        bot.IsValid && _playing.TryGetValue(bot.Slot, out var playback) && playback.Bot.Controls(bot) &&
-        playback.Bot.Resolve() != null && playback.Generation == BotController.PawnGeneration(bot.Slot) && BotController.IsReplaying(bot.Slot);
+    public ReplayProgress? Finished(CCSPlayerController bot)
+    {
+        if (!bot.IsValid || !_playing.TryGetValue(bot.Slot, out var playback) || !playback.Bot.Controls(bot) ||
+            playback.Bot.Resolve() == null)
+            throw new InvalidOperationException("The replay actor changed during playback.");
+        int cursor = BotController.ReplayCursor(bot.Slot);
+        bool atEnd = cursor < 0 && bot.PlayerPawn.Value is { IsValid: true, LifeState: 0, AbsOrigin: { } pos } pawn &&
+            ReplayProgress.MatchesEnd(playback.End, pos.X, pos.Y, pos.Z, pawn.EyeAngles.X, pawn.EyeAngles.Y);
+        if (!playback.Progress.Finished(BotController.PawnGeneration(bot.Slot), cursor, atEnd)) return null;
+        _playing.Remove(bot.Slot);
+        return playback.Progress;
+    }
 
     public void Stop(CCSPlayerController bot)
     {
         if (!bot.IsValid || !_playing.TryGetValue(bot.Slot, out var playback) || !playback.Bot.Controls(bot)) return;
         _playing.Remove(bot.Slot);
-        if (playback.Bot.Resolve() != null && playback.Generation != 0 && BotController.PawnGeneration(bot.Slot) == playback.Generation)
+        if (playback.Bot.Resolve() != null && playback.Progress.Generation != 0 && BotController.PawnGeneration(bot.Slot) == playback.Progress.Generation)
             BotController.StopReplay(bot.Slot);
     }
 
@@ -267,5 +283,38 @@ internal sealed class ScenarioRecordings(string directory)
         foreach (var playback in _playing.Values)
             if (playback.Bot.Resolve() is { } bot) Stop(bot);
         _playing.Clear();
+    }
+}
+
+// v0.9.2 reports the next command while playing, then clears the binding (generation 0)
+// and cursor on StopReplay. A replacement binding or an early stop must never take control.
+internal sealed class ReplayProgress(ulong generation, int length)
+{
+    internal ulong Generation { get; } = generation;
+    private int _next;
+
+    internal static bool MatchesEnd(in MovementSnapshot end, float x, float y, float z, float pitch, float yaw) =>
+        Math.Abs(x - end.OriginX) < 1 && Math.Abs(y - end.OriginY) < 1 && Math.Abs(z - end.OriginZ) < 1 &&
+        Math.Abs(pitch - end.Pitch) < 1 && Math.Abs(MathF.IEEERemainder(yaw - end.Yaw, 360)) < 1;
+
+    internal bool Finished(ulong current, int cursor, bool atEnd)
+    {
+        if (Generation != 0 && current == Generation && cursor >= _next && cursor < length)
+        {
+            _next = cursor;
+            return false;
+        }
+        // A two-command batch can skip the last cursor sample. Require independent
+        // endpoint evidence in that case, and for single-command takes.
+        if (Generation != 0 && current == 0 && cursor == -1 &&
+            (length > 1 && _next == length - 1 || atEnd && _next >= length - 2)) return true;
+        throw new InvalidOperationException("Replay stopped early or its BotController session changed.");
+    }
+
+    internal void VerifyRebound(ulong rebound)
+    {
+        // v0.9.2 InvalidateSlot runs once at StopReplay and once on a fresh SetReplayPawn.
+        if (rebound == 0 || rebound != Generation + 2)
+            throw new InvalidOperationException("Another BotController session intervened after playback.");
     }
 }

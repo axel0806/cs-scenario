@@ -9,7 +9,7 @@ namespace CsScenario;
 
 // CSSREC01 binds the binary layout and signed subticks to BotController MM v0.9.2, 64 Hz.
 // Arrays are sequential, pack=4, little endian. History is the original length-prefixed protobuf stream.
-internal sealed record ScenarioTrack(ReplayTick[] Ticks, SubtickMove[] Subticks, ReplayCommandFrame[] Commands, byte[] History)
+internal sealed partial record ScenarioTrack(ReplayTick[] Ticks, SubtickMove[] Subticks, ReplayCommandFrame[] Commands, byte[] History)
 {
     internal const int MaximumTicks = 64 * 120;
     private const int SubticksPerTick = 36;

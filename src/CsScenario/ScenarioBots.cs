@@ -7,7 +7,7 @@ using CounterStrikeSharp.API.ValveConstants.Protobuf;
 
 namespace CsScenario;
 
-internal sealed class ScenarioBots
+internal sealed partial class ScenarioBots
 {
     private sealed class Actor(PracticeBotRequest request, CCSPlayerController bot)
     {
@@ -23,11 +23,14 @@ internal sealed class ScenarioBots
         public bool Crouch = request.Spec.Crouch;
         public ScenarioPoint HoldAt = request.Spec.Start;
         public bool Locked;
+        public ulong Generation;
         public long Suppression;
         public long DuckInjection;
-        public float NextShot;
+        public long ActionInjection;
+        public long Movement;
+        public (float Forward, float Left) LastMove;
+        public readonly CombatState Combat = new();
         public float NextDuck;
-        public bool SawTarget;
         public bool RespawnRequested;
 
         public CCSPlayerController? ExactController()
@@ -58,6 +61,7 @@ internal sealed class ScenarioBots
     }
 
     private readonly Dictionary<string, Actor> actors = new(StringComparer.Ordinal);
+    internal readonly SmokeClouds Smokes = new();
     private readonly Queue<ScenarioBot> waiting = new();
     private PracticeBotRequest? pending;
     private Actor? staging;
@@ -123,8 +127,7 @@ internal sealed class ScenarioBots
             if (current.PlayerPawn.Value is { IsValid: true, LifeState: 0 } pawn)
             {
                 actor.Pawn = pawn.EntityHandle.Raw;
-                if (!BotController.SetReplayPawn(current.Slot, pawn.Handle))
-                    throw new InvalidOperationException("BotController could not bind the scenario bot's pawn.");
+                Bind(actor, pawn);
                 var track = actor.Request.Spec.Replay is { } replay ? tracks[replay] : null;
                 Equip(actor, track);
                 current = actor.RequirePawn();
@@ -151,6 +154,13 @@ internal sealed class ScenarioBots
             ? actor.RequirePawn().PlayerPawn.Value!
             : throw new InvalidOperationException($"Scenario bot '{id}' is missing.");
 
+    private static void Bind(Actor actor, CCSPlayerPawn pawn)
+    {
+        if (BotController.PawnGeneration(actor.Slot) != 0 || !BotController.SetReplayPawn(actor.Slot, pawn.Handle) ||
+            (actor.Generation = BotController.PawnGeneration(actor.Slot)) == 0)
+            throw new InvalidOperationException("BotController could not exclusively bind the scenario bot's pawn.");
+    }
+
     private static void Equip(Actor actor, ScenarioTrack? track)
     {
         var spec = actor.Request.Spec;
@@ -165,6 +175,8 @@ internal sealed class ScenarioBots
         if (spec.Weapon == ScenarioBot.RecordedLoadout)
         {
             foreach (var item in ScenarioReplayLoadout.ForTrack(track!, terrorist)) GiveWeapon(actor, item);
+            // A trimmed stationary throw may have no draw time before the first attack.
+            SelectInitial(actor, ScenarioReplayLoadout.InitialDefinition(track!.Ticks[0].WeaponDefIndex, terrorist));
             return;
         }
 
@@ -181,11 +193,17 @@ internal sealed class ScenarioBots
             var configuredEquipment = ScenarioTrack.ReplayEquipmentName(def, terrorist);
             foreach (var item in track.RecordedEquipment(terrorist))
                 if (item != configuredEquipment) GiveWeapon(actor, item);
+            def = ScenarioReplayLoadout.InitialDefinition(track.Ticks[0].WeaponDefIndex, terrorist, def);
         }
+        SelectInitial(actor, def);
+    }
 
+    private static void SelectInitial(Actor actor, int def)
+    {
+        if (def <= 0) return;
         var bot = actor.RequirePawn();
         if (BotController.BotActiveWeaponDef(bot.Slot) != def && !BotController.SwitchBotWeapon(bot.Slot, def))
-            throw new InvalidOperationException($"Could not equip {spec.Weapon} on '{spec.Id}'.");
+            throw new InvalidOperationException($"Could not select initial item {def} on '{actor.Request.Spec.Id}'.");
     }
 
     private static CCSWeaponBase GiveWeapon(Actor actor, string classname)
@@ -200,11 +218,10 @@ internal sealed class ScenarioBots
 
     private static void ApplyHold(Actor actor, CCSPlayerController bot, CCSPlayerPawn pawn)
     {
-        if (!BotController.Lock(bot.Slot, LockKind.All))
+        if (BotController.IsLocked(bot.Slot, LockKind.All) || !BotController.Lock(bot.Slot, LockKind.All))
             throw new InvalidOperationException($"BotController could not pause '{actor.Request.Spec.Id}'.");
         actor.Locked = true;
-        actor.Suppression = BotController.StartUsercmdSuppression(bot.Slot, (ulong)(PlayerButtons.Attack | PlayerButtons.Attack2));
-        if (actor.Suppression <= 0) throw new InvalidOperationException("BotController rejected attack suppression.");
+        Suppress(actor);
         SetFacing(pawn, actor.HoldAt.ToAngles(), actor.HoldAt.ToOrigin());
         if (pawn.Bot is { } ai) ai.IsCrouching = actor.Crouch;
         if (actor.Crouch && pawn.MovementServices is { } services)
@@ -221,6 +238,12 @@ internal sealed class ScenarioBots
         pawn.Teleport(origin, angles, origin == null ? null : new Vector(0, 0, 0));
     }
 
+    private static void Suppress(Actor actor)
+    {
+        actor.Suppression = BotController.StartUsercmdSuppression(actor.Slot, (ulong)(PlayerButtons.Attack | PlayerButtons.Attack2));
+        if (actor.Suppression <= 0) throw new InvalidOperationException("BotController rejected attack suppression.");
+    }
+
     private static void Unsuppress(Actor actor)
     {
         if (actor.Suppression <= 0) return;
@@ -229,7 +252,7 @@ internal sealed class ScenarioBots
         actor.Suppression = 0;
     }
 
-    private static void Release(Actor actor)
+    private static void ReleasePose(Actor actor)
     {
         if (actor.DuckInjection > 0)
         {
@@ -237,15 +260,33 @@ internal sealed class ScenarioBots
             actor.DuckInjection = 0;
         }
         Unsuppress(actor);
-        if (actor.Locked && !BotController.Unlock(actor.Slot, LockKind.All))
-            throw new InvalidOperationException("BotController could not release the scenario bot.");
-        actor.Locked = false;
+    }
+
+    private static void Release(Actor actor)
+    {
+        if (actor.Generation == 0) return;
+        ulong current = BotController.PawnGeneration(actor.Slot);
+        if (current != 0 && current != actor.Generation) return;
+        // StopReplay clears the binding and all usercmd tokens, but not the independent AI lock.
+        try
+        {
+            if (current == 0) return;
+            CancelAction(actor);
+            if (actor.Movement > 0) BotController.CancelUsercmdMovement(actor.Slot, actor.Movement);
+            ReleasePose(actor);
+        }
+        finally
+        {
+            if (actor.Locked && !BotController.Unlock(actor.Slot, LockKind.All))
+                throw new InvalidOperationException("BotController could not release the scenario bot.");
+            actor.Locked = false;
+        }
     }
 
     public void TickBehavior(CCSPlayerController owner, bool live)
     {
         CheckOwner(owner);
-        foreach (var actor in actors.Values.ToArray())
+        foreach (var actor in actors.Values)
         {
             if (actor.Eliminated)
             {
@@ -258,20 +299,22 @@ internal sealed class ScenarioBots
             if (bot.PlayerPawn.Value is not { IsValid: true, LifeState: 0 } pawn || pawn.EntityHandle.Raw != actor.Pawn)
                 throw new InvalidOperationException($"Scenario bot '{actor.Request.Spec.Id}' lost its staged pawn.");
 
-            if (live && actor.Request.Spec.Behavior == BotBehavior.Replay && !actor.FinishedReplay)
+            var spec = actor.Request.Spec;
+            if (live && spec.Behavior == BotBehavior.Replay && actor.Released && !actor.FinishedReplay) continue;
+            if (actor.Generation != BotController.PawnGeneration(actor.Slot) || !BotController.IsLocked(actor.Slot, LockKind.All))
+                throw new InvalidOperationException($"BotController lost control of '{spec.Id}'.");
+            if (live && spec.Behavior == BotBehavior.Replay && !actor.FinishedReplay)
             {
-                if (!actor.Released)
-                {
-                    Release(actor);
-                    actor.Released = true;
-                }
+                // Keep All across playback. It blocks AI Update/Upkeep, not the recorder's command hook.
+                ReleasePose(actor);
+                actor.Released = true;
                 continue;
             }
-            MaintainPose(actor, pawn);
-            if (live && actor.Request.Spec.Behavior == BotBehavior.Defender)
+            if (!actor.FinishedReplay || spec.PostReplay == PostReplayMode.Hold) MaintainPose(actor, pawn);
+            if (live && (spec.Behavior == BotBehavior.Defender || actor.FinishedReplay && spec.PostReplay != PostReplayMode.Hold))
             {
                 Unsuppress(actor);
-                Defend(actor, pawn, owner);
+                Defend(actor, bot, pawn, owner);
             }
         }
     }
@@ -282,6 +325,11 @@ internal sealed class ScenarioBots
         if (pawn.AbsOrigin is not { } pos) throw new InvalidOperationException("A staged bot lost its position.");
         if (Math.Abs(pos.X - start.X) > .25f || Math.Abs(pos.Y - start.Y) > .25f || Math.Abs(pos.Z - start.Z) > .25f)
             pawn.Teleport(start.ToOrigin(), null, new Vector(0, 0, 0));
+        MaintainCrouch(actor);
+    }
+
+    private static void MaintainCrouch(Actor actor)
+    {
         if (actor.Crouch && Server.CurrentTime >= actor.NextDuck)
         {
             if (actor.DuckInjection > 0) BotController.CancelUsercmdInjection(actor.Slot, actor.DuckInjection);
@@ -292,58 +340,32 @@ internal sealed class ScenarioBots
         }
     }
 
-    private static readonly TraceOptions Sight = new() { InteractsWith = Masks.Shot | Contents.BlockLos };
-    private static Vector Eye(CCSPlayerPawn pawn)
-    {
-        var origin = pawn.AbsOrigin ?? throw new InvalidOperationException("A player lost their position.");
-        return new Vector(origin.X + pawn.ViewOffset.X, origin.Y + pawn.ViewOffset.Y, origin.Z + pawn.ViewOffset.Z);
-    }
-
-    private static void Defend(Actor actor, CCSPlayerPawn pawn, CCSPlayerController owner)
-    {
-        var now = Server.CurrentTime;
-        if (pawn.BlindUntilTime > now || owner.PlayerPawn.Value is not { IsValid: true, LifeState: 0 } target)
-        {
-            actor.SawTarget = false;
-            return;
-        }
-        var from = Eye(pawn);
-        var aim = Eye(target);
-        var trace = Trace.TraceEndShape(from, aim, pawn, Sight);
-        if (trace.IsAllSolid || (trace.DidHit() && trace.HitEntity()?.Handle != target.Handle))
-        {
-            actor.SawTarget = false;
-            return;
-        }
-        var x = aim.X - from.X;
-        var y = aim.Y - from.Y;
-        const float degrees = 180f / MathF.PI;
-        var pitch = -MathF.Atan2(aim.Z - from.Z, MathF.Sqrt(x * x + y * y)) * degrees;
-        SetFacing(pawn, new QAngle(Math.Clamp(pitch, -89f, 89f), MathF.Atan2(y, x) * degrees, 0), null);
-        if (!actor.SawTarget) actor.NextShot = now + .18f;
-        actor.SawTarget = true;
-        if (now < actor.NextShot) return;
-        var empty = pawn.WeaponServices?.ActiveWeapon.Value is { Clip1: 0 };
-        var button = empty ? PlayerButtons.Reload : PlayerButtons.Attack;
-        if (BotController.InjectUsercmd(actor.Slot, (ulong)button) <= 0)
-            throw new InvalidOperationException("BotController rejected defender input.");
-        actor.NextShot = now + (empty ? .5f : .16f);
-    }
-
     public void MarkEliminated(string id)
     {
         if (actors.TryGetValue(id, out var actor)) actor.Eliminated = true;
     }
 
-    public void HoldFinishedReplay(string id)
+    public void FinishReplay(string id, ReplayProgress progress)
     {
         if (!actors.TryGetValue(id, out var actor) || actor.Eliminated || actor.FinishedReplay) return;
         if (actor.Resolve() is not { } bot || bot.PlayerPawn.Value is not { IsValid: true, LifeState: 0 } pawn ||
             pawn.EntityHandle.Raw != actor.Pawn || actor.Request.Spec.Behavior != BotBehavior.Replay)
             throw new InvalidOperationException("The replay bot changed at the end of playback.");
+        if (!actor.Locked || !BotController.IsLocked(actor.Slot, LockKind.All) || BotController.IsReplaying(actor.Slot))
+            throw new InvalidOperationException("The replay bot lost its AI lock.");
+        Bind(actor, pawn);
+        progress.VerifyRebound(actor.Generation);
+        actor.NextDuck = 0;
         actor.HoldAt = ScenarioPoint.Capture(bot);
         actor.Crouch = pawn.MovementServices is { } services && new CCSPlayer_MovementServices(services.Handle).DuckAmount >= .5f;
-        ApplyHold(actor, bot, pawn);
+        // Preserve the actual final view, including when there is no visible target.
+        if (pawn.Bot is { } ai)
+        {
+            ai.LookPitch = actor.HoldAt.Pitch;
+            ai.LookYaw = actor.HoldAt.Yaw;
+            ai.IsCrouching = actor.Crouch;
+        }
+        if (actor.Request.Spec.PostReplay == PostReplayMode.Hold) Suppress(actor);
         actor.FinishedReplay = true;
     }
 
@@ -355,7 +377,7 @@ internal sealed class ScenarioBots
         var registered = roster != null && roster.ContainsKey(actor.UserId);
         if (registered && !actor.Request.Owns(roster![actor.UserId])) return;
         actor.Request.RestoreOwnerCollision();
-        try { Release(actor); }
+        try { if (bot.PlayerPawn.Raw == actor.Pawn) Release(actor); }
         catch (Exception ex) { Server.PrintToConsole($"[CsScenario] Release on bot removal: {ex.Message}"); }
         var quota = ConVar.Find("bot_quota");
         var count = roster?.Count;
@@ -369,6 +391,7 @@ internal sealed class ScenarioBots
 
     public void Clear()
     {
+        Smokes.Clear();
         waiting.Clear();
         staging = null;
         foreach (var actor in actors.Values.ToArray()) Remove(actor);

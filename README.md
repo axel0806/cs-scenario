@@ -67,6 +67,9 @@ Use `.sc` in chat or `css_sc` in the client console before each action. The `.sc
 | `stop` | End the scenario session and clean up its bots. |
 | `status` | Inspect the session, playlist position, draft, practice flag and native controller availability. |
 | `help [bot\|playlist]` | Show the in-game command summary, bot syntax or playlist commands. |
+| `trim on` / `trim off` | Automatically trim new takes (default on). Applies to this admin's next captures until map change or plugin reload. |
+| `postreplay <hold\|defend\|combat> [id]` | Set a draft replay bot's behavior after the take ends. |
+| `difficulty expert [id] [ms]` | Set an expert replay bot's reaction time to 150 ms, or specify 120–180 ms after its ID. |
 | `record <name>` | Start capturing your inputs for a named recording on this map. |
 | `recordstop` | Finish and save the recording. |
 | `recordcancel` | Discard the active capture. |
@@ -79,9 +82,49 @@ All scenario bots start each attempt with full kevlar and a helmet, including un
 - **Passive target.** For crosshair placement, use `.sc target wide`. It holds the authored pose. The run ends when you kill every bot marked `target`.
 - **Stationary defender.** For a contested peek, use `defender` with a firearm. Its scripted aim and fire use line of sight to the trainee and real weapon shots while its position stays fixed.
 - **Static boost.** At the base position enter `.sc support base`. Move to the legal position for the upper bot's feet and enter `.sc defender top`. Use a practice partner or the map geometry to reach the intended height. A standing base needs a correspondingly higher upper position. Support bots do not count toward the objective.
-- **Recorded peek with a grenade.** Carry an AK-47 and a grenade, draw your knife, and enter `.sc record swing` at the opponent's start. Run with the knife, throw the grenade, switch to the AK-47, and enter `.sc recordstop`. Enter `.sc replay` to add `swing` to your draft with its recorded gear, then `.sc save`. The bot follows the recorded inputs, including weapon switches and attacks, and holds its final pose when the take ends. Automatic loadouts support standard grenades and one item per other gear slot. The knife and Zeus share a slot in BotController's lookup. The server's carry limits and ammo settings apply. A moving replay with independent live aim is a future investigation.
+- **Recorded peek with a grenade.** Carry an AK-47 and a grenade, draw your knife, and enter `.sc record swing` at the opponent's start. Run with the knife, throw the grenade, switch to the AK-47, and enter `.sc recordstop`. Enter `.sc replay` to add `swing` to your draft with its recorded gear, then `.sc save`. The bot follows the recorded inputs, including weapon switches and attacks, and then fights with its remaining gear. Automatic loadouts support standard grenades and one item per other gear slot. The knife and Zeus share a slot in BotController's lookup. The server's carry limits and ammo settings apply.
 
 If you already record with BotReplay, run `.botrec` and `.botstop`, then use `.sc import swing` and `.sc replay` on the same map. The original take is also available through `.botplay`. After a plugin reload or map change, select a saved take by name, for example `.sc replay swing`. If a different bot already uses that ID, give the replay a custom one with `.sc replay swinger swing`.
+
+## Record a move and fight the replay
+
+In practice, stand at the trainee start for `new`, then move to the enemy start before `record`. With a rifle drawn, wait a few seconds, select and throw a smoke, run into position, draw the rifle again and wait before `recordstop`.
+
+```text
+.prac
+.sc new instamid
+.sc record swing
+.sc recordstop
+.sc replay swing
+.sc save
+.sc play instamid
+```
+
+Press a fresh direction once armed. Playback starts at **Go!**. Use `.sc retry` for another attempt.
+
+**Trim** runs once when a new capture stops, including the two-minute automatic stop. It keeps a single interval from the first action through the last, including pauses, button releases, subticks, switches, drops and deceleration. A switch may need one preceding frame to retain the original item. Small analog inputs below 0.02 and view jitter below 0.25° are filtered. Held attacks still count. A stationary held walk or crouch modifier alone does not extend the take. An idle-only trimmed take is rejected without replacing the old file. Use `.sc trim off` before recording deliberate waits at either end, then `.sc trim on` to restore the default. Imports and existing files keep their original timing.
+
+**Choose the handoff** in the draft and use `.sc save`. The shorthand addresses the last replay you added or selected, or the only replay in a loaded draft. Specify an ID to select a different bot. Reassigning an existing replay ID keeps its settings. Each bot has its own reaction timer and controls, even when two bots share a take.
+
+```text
+.sc edit instamid
+.sc postreplay hold
+.sc postreplay defend
+.sc postreplay combat
+.sc difficulty expert
+.sc difficulty expert swing 135
+.sc save
+```
+
+- `hold` retains the final pose with attacks suppressed. Older scenarios that omit `postReplay` and new explicitly unarmed replays default to this mode.
+- `defend` brakes and fights from the end of the route. Residual momentum and external forces can move the pawn.
+- `combat` is the default for new armed replays. It adds short lateral steps between bursts with clearance and floor checks. This is local movement without navigation or pursuit behind cover.
+- Both combat modes use a sight trace to the trainee's eyes and restart reaction time after losing sight or being flashed. Smoke uses approximate spheres from detonation to expiry. Irregular smoke, temporary holes, shot spread and weapon-specific animations need live verification. Expert fire uses engine cycle times, approximate aim-punch correction, speed checks, bursts, reloads and inventory switches. The reaction setting is a minimum delay, rounded to the next tick. Deployment, movement and reloads can delay the shot.
+- Only items seen in the recording can be inferred. Draw a firearm during the take or use `.sc replay swing swing ak47` before saving for a grenade-only recording. Without a usable firearm the bot cannot shoot. The handoff does not grant items, refill ammo or reset health.
+
+**Compatibility.** The binary format stays `CSSREC01`. The new `postReplay` and `reactionMs` JSON fields are optional. Older plugin versions ignore these fields and can discard them when resaving. Back up the scenario and its recordings together.
+
+BotController [v0.9.2](https://github.com/XBribo/CS2-Bot-Controller/tree/v0.9.2/src/features) skips native AI updates under an All lock and applies replay commands separately. Unlocking would leave combat subject to practice cvars and the native profile, which this API can only read. The plugin keeps the AI lock, releases staging inputs for playback and rebinds the same pawn after native playback clears its binding. It checks the native generation sequence and the last observed cursor. For one-command takes or a skipped final cursor sample, it also checks the final position and view. Larger cursor gaps or a replacement binding abort the attempt. The API cannot conclusively distinguish an interruption near the last command from normal completion. Qualify cursor timing, aiming and input behavior on the server before rollout.
 
 ## Build and stage
 
@@ -91,6 +134,7 @@ From the project root, use a .NET 10 SDK with access to the project's package re
 
 ```sh
 dotnet build src/CsScenario/CsScenario.csproj -c Release -o ./dist
+dotnet run --project tests/CsScenario.Tests -c Release
 ```
 
 For an explicitly designated staging server, install `CsScenario.dll` and its generated `CsScenario.deps.json` in `game/csgo/addons/counterstrikesharp/plugins/CsScenario/` inside the game volume. Load the plugin with `css_plugins load CsScenario` at the server console. If already loaded, use `css_plugins reload CsScenario`. The existing BotReplay installation provides the shared native module. Verify the managed plugin appears in `css_plugins list`, then perform the [in-game acceptance checklist](STAGING.md).
