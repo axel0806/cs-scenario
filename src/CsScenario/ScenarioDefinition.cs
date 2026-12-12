@@ -6,6 +6,7 @@ using CounterStrikeSharp.API.Modules.Utils;
 namespace CsScenario;
 
 internal enum BotBehavior { Passive, Defender, Replay }
+internal enum PostReplayMode { Hold, Defend, Combat }
 
 internal sealed record ScenarioPoint(float X, float Y, float Z, float Pitch, float Yaw, float Roll = 0)
 {
@@ -30,9 +31,18 @@ internal sealed record ScenarioPoint(float X, float Y, float Z, float Pitch, flo
 }
 
 internal sealed record ScenarioBot(
-    string Id, ScenarioPoint Start, BotBehavior Behavior, bool Crouch, bool Objective, string Weapon, string? Replay = null)
+    string Id, ScenarioPoint Start, BotBehavior Behavior, bool Crouch, bool Objective, string Weapon, string? Replay = null,
+    PostReplayMode PostReplay = PostReplayMode.Hold, int ReactionMs = 150)
 {
     internal const string RecordedLoadout = "recorded";
+
+    internal static ScenarioBot ConfigureReplay(ScenarioBot bot, ScenarioBot? previous) =>
+        bot.Behavior != BotBehavior.Replay ? bot : bot with
+        {
+            PostReplay = previous?.Behavior == BotBehavior.Replay ? previous.PostReplay :
+                bot.Weapon == "none" ? PostReplayMode.Hold : PostReplayMode.Combat,
+            ReactionMs = previous?.ReactionMs ?? 150
+        };
 }
 
 internal sealed record ScenarioDefinition(
@@ -68,6 +78,9 @@ internal sealed record ScenarioDefinition(
                 throw new InvalidDataException($"Bot '{bot.Id}' needs a valid behavior and a recording only for replay.");
             if (bot.Behavior == BotBehavior.Defender && bot.Weapon == "none")
                 throw new InvalidDataException($"Defender '{bot.Id}' needs a firearm.");
+            if (!Enum.IsDefined(bot.PostReplay) || bot.Behavior != BotBehavior.Replay && bot.PostReplay != PostReplayMode.Hold ||
+                bot.ReactionMs is < 120 or > 180)
+                throw new InvalidDataException($"Bot '{bot.Id}' has invalid post-replay settings.");
             hasTarget |= bot.Objective;
         }
 

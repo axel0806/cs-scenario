@@ -48,6 +48,17 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         RegisterListener<Listeners.OnMapStart>(_ => ResetMap());
         RegisterListener<Listeners.OnMapEnd>(ResetMap);
         RegisterEventHandler<EventPlayerDeath>(OnDeath);
+        RegisterEventHandler<EventSmokegrenadeDetonate>((smoke, _) =>
+        {
+            if (_attempt?.Phase == Phase.Live)
+                _bots.Smokes.Add(smoke.Entityid, smoke.X, smoke.Y, smoke.Z, Server.CurrentTime);
+            return HookResult.Continue;
+        });
+        RegisterEventHandler<EventSmokegrenadeExpired>((smoke, _) =>
+        {
+            _bots.Smokes.Remove(smoke.Entityid);
+            return HookResult.Continue;
+        });
         RegisterEventHandler<EventRoundStart>((_, _) =>
         {
             if (_attempt is { Phase: not Phase.Preparing } attempt)
@@ -165,8 +176,16 @@ public sealed partial class CsScenarioPlugin : BasePlugin
         }
 
         foreach (var spec in attempt.Bots)
-            if (!attempt.Eliminated.Contains(spec.Id) && _bots.Find(spec.Id) is not { IsValid: true })
+        {
+            if (attempt.Eliminated.Contains(spec.Id)) continue;
+            if (_bots.Find(spec.Id) is not { IsValid: true } bot)
                 throw new InvalidOperationException($"Bot '{spec.Id}' left the scenario.");
+            if (attempt.Phase == Phase.Live && attempt.Playing.Contains(spec.Id) && _recordings.Finished(bot) is { } progress)
+            {
+                attempt.Playing.Remove(spec.Id);
+                _bots.FinishReplay(spec.Id, progress);
+            }
+        }
 
         var pawn = owner.PlayerPawn.Value!;
         if (attempt.Phase == Phase.Countdown &&
@@ -179,13 +198,6 @@ public sealed partial class CsScenarioPlugin : BasePlugin
             _bots.TickBehavior(owner, attempt.Phase == Phase.Live);
 
         if (attempt.Phase != Phase.Live) return;
-
-        foreach (var id in attempt.Playing.ToArray())
-        {
-            if (_bots.Find(id) is { } bot && _recordings.IsPlaying(bot)) continue;
-            attempt.Playing.Remove(id);
-            _bots.HoldFinishedReplay(id);
-        }
 
         if (ConVar.Find("buddha")?.GetPrimitiveValue<bool>() != false)
             Finish(owner, "Session ended because the server damage settings changed.");

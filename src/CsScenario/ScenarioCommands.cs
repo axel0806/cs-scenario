@@ -124,8 +124,10 @@ public sealed partial class CsScenarioPlugin
                 }
                 RequireLength(args, 2, 2, "remove <bot-id>");
                 var id = ScenarioNames.Id(args[1]);
-                if (GetDraft(player).Definition.Bots.RemoveAll(bot => bot.Id == id) == 0)
+                var draft = GetDraft(player);
+                if (draft.Definition.Bots.RemoveAll(bot => bot.Id == id) == 0)
                     throw new InvalidOperationException($"The draft has no bot '{id}'.");
+                if (draft.SelectedReplay == id) draft.SelectedReplay = null;
                 Say(player, $"Removed '{id}' from the draft.");
                 break;
             }
@@ -193,11 +195,24 @@ public sealed partial class CsScenarioPlugin
                 PlaySelected(player, map, verb, args.ElementAtOrDefault(1));
                 break;
             }
+            case "trim":
+                RequireLength(args, 2, 2, "trim <on|off>");
+                _recordings.SetTrim(player.SteamID, ParseChoice(args[1], "on", "off"));
+                Say(player, $"Automatic trimming {args[1]} for your next recordings on this map.");
+                break;
+            case "postreplay":
+            case "difficulty":
+            {
+                var draft = GetDraft(player);
+                var bot = draft.Configure(verb, args);
+                Say(player, $"'{bot.Id}' after replay: {bot.PostReplay.ToString().ToLowerInvariant()}, expert ({bot.ReactionMs} ms). Use .sc save.");
+                break;
+            }
             case "record":
                 RequireLength(args, 2, 2, "record <name>");
                 if (_attempt != null) throw new InvalidOperationException("Stop the current scenario before recording.");
                 _recordings.Begin(player, map, args[1], ScenarioPoint.Capture(player), Server.CurrentTime);
-                Say(player, "Recording. Use .sc recordstop to save the take.");
+                Say(player, $"Recording (trim {(_recordings.TrimEnabled(player.SteamID) ? "on" : "off")}). Use .sc recordstop to save the take.");
                 break;
             case "recordstop":
                 RequireLength(args, 1, 1, "recordstop");
@@ -288,6 +303,7 @@ public sealed partial class CsScenarioPlugin
         {
             if (bots[index].Replay != replay)
                 throw new InvalidOperationException($"'{id}' is already used by another bot. Use .sc replay <new-id> {replay}.");
+            draft.SelectedReplay = id;
             Say(player, $"Recording '{replay}' is already assigned to '{id}' in this draft. Use .sc save.");
             return;
         }
@@ -296,9 +312,12 @@ public sealed partial class CsScenarioPlugin
         var recordedGear = weapon == ScenarioBot.RecordedLoadout
             ? ScenarioReplayLoadout.ForTrack(track!, player.TeamNum == (byte)CsTeam.CounterTerrorist) : [];
         var bot = new ScenarioBot(id, track?.Start ?? ScenarioPoint.Capture(player), behavior, crouch, target, weapon, replay);
+        bot = ScenarioBot.ConfigureReplay(bot, index >= 0 ? bots[index] : null);
         if (index >= 0) bots[index] = bot;
         else if (bots.Count < ScenarioDefinition.MaxBots) bots.Add(bot);
         else throw new InvalidOperationException($"A scenario supports up to {ScenarioDefinition.MaxBots} bots.");
+        if (replay != null) draft.SelectedReplay = id;
+        else if (draft.SelectedReplay == id) draft.SelectedReplay = null;
 
         var placement = replay == null ? "your current position" : $"recording '{replay}'";
         var role = target ? "target" : "support";
@@ -311,6 +330,9 @@ public sealed partial class CsScenarioPlugin
             _ => $"with {weapon}"
         };
         Say(player, $"Draft bot '{id}' is a {posture} {args[2].ToLowerInvariant()} {role}, {loadout}, from {placement}. Use .sc save.");
+        if (replay != null && bot.PostReplay != PostReplayMode.Hold && weapon == ScenarioBot.RecordedLoadout &&
+            !track!.RecordedWeaponDefinitions().Any(ScenarioReplayLoadout.IsFirearm))
+            Say(player, $"No firearm in this take. For combat use .sc replay {id} {replay} ak47.");
     }
 
     private static string WeaponArgument(string value, string sentinel)
@@ -376,6 +398,7 @@ public sealed partial class CsScenarioPlugin
             Say(player, ".sc defender <id> [weapon] [stand|crouch] defaults to an AK-47.");
             Say(player, ".sc replay [recording] adds your latest or named take with recorded gear.");
             Say(player, ".sc replay <id> <recording> [weapon|none] sets a custom bot ID.");
+            Say(player, ".sc postreplay <hold|defend|combat> [id] | .sc difficulty expert [id] [120-180 ms]");
             Say(player, $".sc {BotUsage}");
             return;
         }
@@ -389,6 +412,7 @@ public sealed partial class CsScenarioPlugin
         Say(player, ".sc weapon <weapon|default|keep> | limit <seconds>");
         Say(player, "New drafts give the trainee a knife and a Glock on T or a USP-S on CT.");
         Say(player, ".sc record <name> | recordstop | recordcancel | import <name>");
+        Say(player, ".sc trim on|off | postreplay hold|defend|combat [id] | difficulty expert [id] [ms]");
     }
 
     private static bool ParseChoice(string input, string yes, string no) => input.ToLowerInvariant() switch
@@ -403,9 +427,43 @@ public sealed partial class CsScenarioPlugin
         if (args.Length < minimum || args.Length > maximum) throw new ArgumentException($"Usage: .sc {usage}");
     }
 
-    private sealed class Draft(ScenarioDefinition definition, bool overwrite)
+    internal sealed class Draft(ScenarioDefinition definition, bool overwrite)
     {
         public ScenarioDefinition Definition { get; set; } = definition;
         public bool Overwrite { get; set; } = overwrite;
+        public string? SelectedReplay { get; set; }
+
+        public ScenarioBot Configure(string verb, string[] args)
+        {
+            bool mode = verb == "postreplay";
+            RequireLength(args, 2, mode ? 3 : 4, mode ? "postreplay <hold|defend|combat> [id]" : "difficulty expert [id] [ms]");
+            var bots = Definition.Bots;
+            var id = args.Length >= 3 ? ScenarioNames.Id(args[2]) : SelectedReplay;
+            if (id == null && bots.Count(b => b.Replay != null) == 1) id = bots.Single(b => b.Replay != null).Id;
+            int index = bots.FindIndex(b => b.Id == id && b.Replay != null);
+            if (index < 0) throw new ArgumentException("Select a replay bot by ID or add one with .sc replay first.");
+            var bot = bots[index];
+            if (mode)
+            {
+                var choice = args[1].ToLowerInvariant() switch
+                {
+                    "hold" => PostReplayMode.Hold,
+                    "defend" => PostReplayMode.Defend,
+                    "combat" => PostReplayMode.Combat,
+                    _ => throw new ArgumentException("Use hold, defend or combat.")
+                };
+                bot = bot with { PostReplay = choice };
+            }
+            else
+            {
+                int ms = 150;
+                if (!args[1].Equals("expert", StringComparison.OrdinalIgnoreCase) ||
+                    args.Length == 4 && (!int.TryParse(args[3], NumberStyles.None, CultureInfo.InvariantCulture, out ms) || ms is < 120 or > 180))
+                    throw new ArgumentException("Use .sc difficulty expert [id] [120-180].");
+                bot = bot with { ReactionMs = ms };
+            }
+            SelectedReplay = id;
+            return bots[index] = bot;
+        }
     }
 }

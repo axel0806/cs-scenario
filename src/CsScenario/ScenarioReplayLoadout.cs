@@ -51,6 +51,19 @@ internal static class ScenarioReplayLoadout
         [64] = ("weapon_revolver", Pistol)
     };
 
+    internal static bool IsFirearm(int definition) =>
+        Weapons.TryGetValue(definition, out var item) && item.Slot is Primary or Pistol;
+
+    // The ordinary switch export takes an exact definition. Match the replay
+    // selector's cross-team fire grenade handling and keep manual firearm overrides.
+    internal static int InitialDefinition(int recorded, bool terrorist, int? manual = null)
+    {
+        if (recorded is 46 or 48) return terrorist ? 46 : 48;
+        if (manual.HasValue && ScenarioTrack.ReplayEquipmentName(recorded, terrorist) == null)
+            return manual.Value;
+        return recorded;
+    }
+
     internal static string[] ForTrack(ScenarioTrack track, bool terrorist)
     {
         var names = new List<string>();
