@@ -1,0 +1,23 @@
+name: Attach CS Scenario v0.1.4
+on:
+  push:
+    branches: [codex/package-v0.1.4]
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'axel0806/cs-scenario'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the build and attach it to the v0.1.4 draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=axel0806/cs-scenario
+          file=CsScenario-v0.1.4.zip
+          gh api "repos/$repo/contents/$file?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "$file"
+          echo "1aa1cef7a43679f5d80559490a0a814fbbe11cb3d8c7ace7b1690ecafd86296c  $file" | sha256sum -c -
+          gh api "repos/$repo/releases/479476852" | jq -e '.draft and .tag_name == "v0.1.4" and .target_commitish == "6da9a8b878422613b0d65eba3a91fb5e9bbf9976" and (.assets | length == 0)'
+          gh release upload v0.1.4 "$file" --repo "$repo"
